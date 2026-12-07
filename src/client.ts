@@ -134,6 +134,7 @@ export class MagicSwordClient {
     options: {
       query?: Record<string, string | number | boolean | undefined>;
       body?: unknown;
+      expectedStatus?: number;
     } = {},
   ): Promise<T> {
     const url = new URL(`${this.baseUrl}/api/public/v1${path}`);
@@ -182,6 +183,9 @@ export class MagicSwordClient {
           throw new MagicSwordApiError(response.statusCode, parsed, url.toString());
         }
 
+        if (options.expectedStatus !== undefined && response.statusCode !== options.expectedStatus) {
+          throw new MagicSwordTransportError('Unexpected organization API response status.');
+        }
         const contentType = response.headers['content-type'];
         const normalizedContentType = Array.isArray(contentType) ? contentType[0] : contentType;
         const isJsonContentType = normalizedContentType
@@ -204,6 +208,24 @@ export class MagicSwordClient {
       }
     }
     throw new MagicSwordTransportError('MagicSword API request failed unexpectedly.');
+  }
+
+  organizationMembers(query: { limit: number; offset: number }): Promise<unknown> {
+    return this.req('GET', '/organization/members', { query, expectedStatus: 200 });
+  }
+
+  organizationInvitations(query: { limit: number; offset: number }): Promise<unknown> {
+    return this.req('GET', '/organization/invitations', { query, expectedStatus: 200 });
+  }
+
+  previewOrganizationInvitation(body: { email: string; role: 'viewer' | 'editor' }): Promise<unknown> {
+    return this.req('POST', '/organization/invitations/preview', { body, expectedStatus: 200 });
+  }
+
+  inviteOrganizationMember(confirmationToken: string): Promise<unknown> {
+    return this.req('POST', '/organization/invitations', {
+      body: { confirmation_token: confirmationToken }, expectedStatus: 201,
+    });
   }
 
   auditLogs(query: AuditLogQuery = {}): Promise<AuditLogResponse> {

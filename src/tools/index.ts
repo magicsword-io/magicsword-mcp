@@ -1,3 +1,4 @@
+import { listOrganizationMembersTool, listOrganizationInvitationsTool, inviteOrganizationMemberTool } from './organization_members.js';
 import { whoamiTool } from './whoami.js';
 import { listEndpointsTool } from './list_endpoints.js';
 import { findAlertsTool } from './find_alerts.js';
@@ -28,6 +29,9 @@ import { listAgentReleasesTool } from './list_agent_releases.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/server';
 
 export const allTools = [
+  listOrganizationMembersTool,
+  listOrganizationInvitationsTool,
+  inviteOrganizationMemberTool,
   whoamiTool,
   listEndpointsTool,
   listEndpointGroupsTool,
@@ -58,6 +62,8 @@ export const allTools = [
 ];
 
 const READ_ONLY_TOOLS = new Set([
+  'list_organization_members',
+  'list_organization_invitations',
   'whoami',
   'list_endpoints',
   'list_endpoint_groups',
@@ -74,6 +80,7 @@ const READ_ONLY_TOOLS = new Set([
 ]);
 
 const DESTRUCTIVE_TOOLS = new Set([
+  'invite_organization_member',
   'triage_alert',
   'manage_policy_rules',
   'apply_policy_to_endpoints',
@@ -90,6 +97,6 @@ export function annotationsForTool(name: string): ToolAnnotations {
     readOnlyHint: readOnly,
     destructiveHint: readOnly ? false : DESTRUCTIVE_TOOLS.has(name),
     idempotentHint: readOnly,
-    openWorldHint: false,
+    openWorldHint: name === 'invite_organization_member',
   };
 }
