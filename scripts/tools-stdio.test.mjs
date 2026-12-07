@@ -18,6 +18,7 @@ const endpoint = { id: endpointId, computer_name: 'test-win-01', platform: 'wind
 const alert = { id: alertId, severity: 'high', title: 'Fixture alert', created_at: '2026-10-19T00:00:00Z' };
 const page = (key, value) => ({ [key]: [value], total: 1, limit: 1, offset: 0 });
 const expectedTools = [
+  'list_organization_members', 'list_organization_invitations', 'invite_organization_member',
   'whoami', 'list_endpoint_groups', 'clone_policy', 'list_endpoints', 'show_endpoint', 'list_agent_releases', 'find_alerts', 'list_events', 'list_audit_logs',
   'triage_alert', 'list_policies', 'create_policy', 'show_policy', 'download_policy', 'manage_policy_rules', 'apply_policy_to_endpoints',
   'flip_to_enforcing', 'list_customer_intel_feeds', 'list_intel_sources', 'manage_customer_intel_feed', 'manage_customer_intel_item',
@@ -26,7 +27,7 @@ const expectedTools = [
 ];
 
 for (const mode of ['auto', 'legacy']) {
-  test(`all 27 tools use the expected HTTP contracts and confirmation flows (${mode} stdio)`, { timeout: 30000 }, async () => {
+  test(`all 30 tools use the expected HTTP contracts and confirmation flows (${mode} stdio)`, { timeout: 30000 }, async () => {
     const outputDirectory = await mkdtemp(join(tmpdir(), 'mcp-download-stdio-'));
     const pending = [];
     const exercised = new Set();
@@ -46,6 +47,7 @@ for (const mode of ['auto', 'legacy']) {
         assert.equal(url.pathname, `/api/public/v1${expected.path}`);
         assert.deepEqual(Object.fromEntries(url.searchParams), expected.query ?? {});
         assert.deepEqual(raw ? JSON.parse(raw) : undefined, expected.body);
+        if (expected.disconnect) { request.socket.destroy(); return; }
         response.statusCode = expected.status ?? 200;
         if (expected.headers) for (const [name, value] of Object.entries(expected.headers)) response.setHeader(name, value);
         response.end(expected.binary ?? JSON.stringify(expected.result));
@@ -81,6 +83,64 @@ for (const mode of ['auto', 'legacy']) {
     try {
       await client.connect(transport);
       assert.deepEqual((await client.listTools()).tools.map(t => t.name).sort(), [...expectedTools].sort());
+      const discovered = (await client.listTools()).tools;
+      for (const name of ['list_organization_members', 'list_organization_invitations']) {
+        assert.equal(discovered.find(t => t.name === name).annotations.readOnlyHint, true);
+      }
+      assert.deepEqual(discovered.find(t => t.name === 'invite_organization_member').annotations,
+        { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true });
+      const member = { id: id(901), email: 'person@example.com', role: 'viewer' };
+      const invitation = { ...member, status: 'pending', created_at: '2026-12-01T00:00:00Z', expires_at: '2026-12-08T00:00:00Z' };
+      for (const [name, path, key, item] of [
+        ['list_organization_members', '/organization/members', 'members', member],
+        ['list_organization_invitations', '/organization/invitations', 'invitations', invitation],
+      ]) {
+        const clean = { [key]: [item], total: 1, limit: 50, offset: 0 };
+        const output = await call(name, {}, [get(path, { ...clean, secret: 'SECRET', [key]: [{ ...item, token: 'SECRET', accept_url: 'SECRET' }] }, { limit: '50', offset: '0' })]);
+        assert.deepEqual(output.structuredContent, clean);
+        assert.ok(!JSON.stringify(output).includes('SECRET'));
+        await call(name, { limit: 100, offset: 1000000 }, [get(path, { ...clean, limit: 100, offset: 1000000 }, { limit: '100', offset: '1000000' })]);
+        for (const args of [{ organization_id: id(1) }, { limit: 0 }, { limit: 101 }, { offset: -1 }, { offset: 1000001 }, { offset: 0.5 }]) await call(name, args, [], true);
+        for (const status of [401, 403]) {
+          const denied = await call(name, {}, [{ ...get(path, { error: 'SECRET' }, { limit: '50', offset: '0' }), status }], true);
+          assert.ok(!JSON.stringify(denied).includes('SECRET'));
+        }
+      }
+      const inviteToken = 'msic_' + 'a'.repeat(43);
+      const inviteArgs = { email: member.email, role: 'viewer' };
+      const invitePreview = { ...inviteArgs, organization: { id: id(1), name: 'Fixture' }, requires_confirmation: true,
+        confirmation: { token: inviteToken, expires_at: '2100-01-01T00:00:00Z', action: 'organization.invite' } };
+      const previewInvite = await call('invite_organization_member', inviteArgs, [write('POST', '/organization/invitations/preview', inviteArgs, { ...invitePreview, accept_url: 'SECRET' })]);
+      assert.deepEqual(previewInvite.structuredContent, invitePreview);
+      assert.match(previewInvite.content[0].text, /explicitly confirm/);
+      for (const args of [{}, { email: member.email }, { role: 'viewer' }, { ...inviteArgs, role: 'admin' }, { ...inviteArgs, confirm: true }, { ...inviteArgs, organization_id: id(2) }, { ...inviteArgs, confirmation_token: inviteToken }, { confirmation_token: 'bad' }]) {
+        await call('invite_organization_member', args, [], true);
+      }
+      for (const status of [201, 401, 403, 503]) {
+        const failed = await call('invite_organization_member', inviteArgs, [{ ...write('POST', '/organization/invitations/preview', inviteArgs, { ...invitePreview, error: 'SECRET' }), status }], true);
+        assert.ok(!JSON.stringify(failed).includes('SECRET'));
+      }
+      await call('list_organization_invitations', {}, [get('/organization/invitations', { invitations: [{ ...invitation, created_at: null, expires_at: null }], total: 1, limit: 50, offset: 0 }, { limit: '50', offset: '0' })]);
+      const commitArgs = { confirmation_token: inviteToken };
+      const disconnected = await call('invite_organization_member', commitArgs, [{ ...write('POST', '/organization/invitations', commitArgs), disconnect: true }], true);
+      assert.match(disconnected.content[0].text, /Do not automatically retry/);
+
+      for (const email_delivery of ['accepted', 'unconfirmed']) {
+        const output = await call('invite_organization_member', commitArgs, [{ ...write('POST', '/organization/invitations', commitArgs, { invitation: { ...invitation, token: 'SECRET' }, email_delivery, accept_url: 'SECRET' }), status: 201 }]);
+        assert.deepEqual(output.structuredContent, { invitation, email_delivery });
+        assert.ok(!JSON.stringify(output).includes('SECRET'));
+        if (email_delivery === 'unconfirmed') assert.match(output.content[0].text, /Do not automatically retry/);
+      }
+      for (const status of [200, 202, 302, 401, 403, 409, 410, 429, 500, 503]) {
+        const failed = await call('invite_organization_member', commitArgs, [{ ...write('POST', '/organization/invitations', commitArgs, { invitation, email_delivery: 'accepted', error: 'SECRET' }), status }], true);
+        assert.ok(!JSON.stringify(failed).includes('SECRET'));
+      }
+      for (const malformed of [{}, { invitation, email_delivery: 'sent' }]) {
+        await call('invite_organization_member', commitArgs, [{ ...write('POST', '/organization/invitations', commitArgs, malformed), status: 201 }], true);
+      }
+      for (const malformed of [{ ...invitePreview, role: 'editor' }, { ...invitePreview, confirmation: { ...invitePreview.confirmation, token: 'SECRET' } }]) {
+        await call('invite_organization_member', inviteArgs, [write('POST', '/organization/invitations/preview', inviteArgs, malformed)], true);
+      }
       await call('whoami', {}, [get('/me', { org: { id: id(1), name: 'Fixture' }, key_id: 'fixture-key', scopes: ['policies:read'] })]);
       for (const format of ['wdac', 'applocker']) {
         const xml = Buffer.from(format === 'wdac' ? '<SiPolicy xmlns="urn:schemas-microsoft-com:sipolicy"/>' : '<AppLockerPolicy Version="1"/>');

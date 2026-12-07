@@ -66,7 +66,10 @@ try {
     try {
       await client.connect(transport);
       const { tools } = await client.listTools();
-      assert.equal(tools.length, 27, 'Installed MCP server must expose 27 tools');
+      assert.equal(tools.length, 30, 'Installed MCP server must expose 30 tools');
+      for (const name of ['list_organization_members', 'list_organization_invitations']) assert.equal(tools.find(tool => tool.name === name)?.annotations?.readOnlyHint, true);
+      assert.equal(tools.find(tool => tool.name === 'invite_organization_member')?.annotations?.openWorldHint, true);
+      assert.equal(tools.find(tool => tool.name === 'invite_organization_member')?.annotations?.destructiveHint, true);
       assert(tools.some((tool) => tool.name === 'whoami'), 'Installed MCP server missing whoami');
       assert.equal(tools.find((tool) => tool.name === 'list_intel_sources')?.annotations?.readOnlyHint, true);
       assert.equal(tools.find((tool) => tool.name === 'flip_to_enforcing')?.annotations?.destructiveHint, true);
