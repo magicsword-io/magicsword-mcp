@@ -183,7 +183,7 @@ Manual setup prints a credential-free launch entry for other local stdio MCP
 clients. Unattended setup without `--client` writes only the MagicSword file.
 
 Restart the selected client or start a new session to load `magicsword` and its
-27 tools. Ask it to call `whoami` and then `list_endpoints` to verify access;
+30 tools. Ask it to call `whoami` and then `list_endpoints` to verify access;
 discovery alone does not verify API-key scopes. Claude Desktop logs are at
 `~/Library/Logs/Claude/mcp*.log` on macOS. Browser-only clients require a remote
 MCP transport; this package provides a local stdio server.
@@ -237,6 +237,9 @@ for supported channels and connection behavior.
 | `list_agent_releases`         | Lists available agent versions and per-platform latest releases.                                                               |
 | `find_alerts`                 | Searches alerts by severity / ack state / since / hostname / MITRE technique.                                                  |
 | `list_events`                 | Searches Investigate events by name, filename, path, hash, publisher, computer, or package family, with type/status/policy/endpoint/time filters. |
+| `list_organization_members` | Lists the API key organization’s members. Requires `members:read` and a current direct-admin key creator. |
+| `list_organization_invitations` | Lists invitations without acceptance tokens or links. Requires `members:read` and a current direct-admin key creator. |
+| `invite_organization_member` | Previews then invites a viewer/editor after explicit human confirmation. Requires `members:invite` and a current direct-admin key creator. |
 | `list_audit_logs`             | Lists verified organization administrative activity by action, actor, or time. Requires Enterprise and `audit:read`. |
 | `triage_alert`                | Fetches one alert directly with triggering events, metadata, and file context; optionally acknowledges or dismisses it.        |
 | `list_policies`               | Lists policies with current version + mode.                                                                                    |
@@ -275,6 +278,49 @@ Tools publish standard MCP safety annotations. Read-only discovery tools are
 marked read-only and idempotent; enforcement, deletion, policy assignment,
 rule changes, and agent upgrades are marked destructive so MCP clients can
 apply appropriate confirmation UX. Local `download_policy` is marked as a non-destructive write because it creates a file; hosted download is read-only and returns a resource.
+
+## Organization members and invitations
+
+Organization management uses the API key's organization, not a browser login or
+an organization supplied by the caller. The key creator must be a direct
+administrator of that organization, not an inherited MSSP administrator.
+Create a new key with the explicit `members:read` and/or `members:invite`
+scopes. Existing keys do not gain these permissions.
+
+| Tool mode | Public API route (under `/api/public/v1`) | Scope |
+| --- | --- | --- |
+| List members | `GET /organization/members` | `members:read` |
+| List invitations | `GET /organization/invitations` | `members:read` |
+| Preview invite | `POST /organization/invitations/preview` | `members:invite` |
+| Confirm invite | `POST /organization/invitations` | `members:invite` |
+
+Both lists accept `limit` (1–100, default 50) and `offset` (0–1,000,000,
+default 0). For example, ask “List our organization members and pending
+invitations,” then “Invite teammate@example.com as a viewer.”
+
+```json
+{"email":"teammate@example.com","role":"viewer"}
+```
+
+Call `invite_organization_member` with that input to preview. Show the returned
+organization, email and role and ask the human to explicitly confirm. Only after
+their confirmation, call the same tool with **only** `confirmation_token` set to
+the exact `msic_…` token from the preview. Do not include the email, role, an org
+selector, or a `confirm` boolean in that second call. The server validates token
+expiry and binding; obtain a fresh preview if it expires.
+
+The confirmed call creates an invitation and attempts email delivery. An
+`email_delivery` of `accepted` means the mail provider accepted it, not that it
+arrived in the inbox. `unconfirmed` or a transport error must **never** trigger
+an automatic retry: check `list_organization_invitations` first. Write requests
+are never automatically retried. Acceptance tokens and links are not returned.
+This slice supports viewer/editor invitations, not admin invitations, role
+changes, user removal, or cancellation/resending of invitations. The recipient
+joins only after accepting with the verified email address that was invited.
+
+For the hosted MCP, reconnect to the organization and explicitly approve the
+matching member or invitation permission in MagicSword. The tool flow is
+the same.
 
 ## Downloading policies for agentless deployment
 
@@ -695,7 +741,7 @@ Tests validate `--help`, `--version`, production-default migration, private clie
 registration, preservation and rollback, configure validation, secret redaction,
 modern and legacy MCP startup, focused mutation confirmation, retry and timeout
 semantics, response-size bounds, malformed responses, write non-retry behavior,
-all 27 tools' HTTP contracts and confirmation flows over modern and legacy
+all 30 tools' HTTP contracts and confirmation flows over modern and legacy
 stdio, explicit filename round trips, invalid rule shapes, ambiguous inputs,
 actual mutation counts, and npm pack
 contents. `test:package` installs a production-only tarball and
