@@ -8,6 +8,8 @@ export type ApiScope =
   | 'alerts:read'
   | 'alerts:write'
   | 'audit:read'
+  | 'members:read'
+  | 'members:invite'
   | 'endpoints:read'
   | 'endpoints:write'
   | 'intel:read'
