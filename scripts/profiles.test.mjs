@@ -318,6 +318,41 @@ test('re-registering a JSON client keeps host variables that profiles read', (t)
   assert.deepEqual(env, { BOXER_KEY: keys.boxer, MAGICSWORD_BOXER_KEY: keys.boxer, MAGICSWORD_CONFIG: legacy.path, MAGICSWORD_BASE_URL: 'https://www.magicsword.io' });
 });
 
+test('--default-profile default works when the legacy key lives only in the MCP client', (t) => {
+  const f = configure(t, { profiles: { boxer: { apiKey: keys.boxer } } });
+  const result = f.run(['--default-profile', 'default']);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(f.saved().defaultProfile, 'default');
+  assert.match(result.stdout, /MCP client must provide MAGICSWORD_API_KEY/);
+});
+
+test('adding a profile keeps the rest of a JSON client entry', (t) => {
+  const f = configure(t);
+  const clientConfig = join(f.root, 'claude_desktop_config.json');
+  writeFileSync(clientConfig, JSON.stringify({ mcpServers: { magicsword: { command: 'old', args: [], cwd: '/work', disabled: false, alwaysAllow: ['whoami'], env: {} } } }));
+  const result = f.run(['--profile', 'boxer', '--api-key', keys.boxer, '--client', 'claude-desktop', '--client-config', clientConfig]);
+  assert.equal(result.status, 0, result.output);
+  const entry = JSON.parse(readFileSync(clientConfig, 'utf8')).mcpServers.magicsword;
+  assert.equal(entry.cwd, '/work');
+  assert.equal(entry.disabled, false);
+  assert.deepEqual(entry.alwaysAllow, ['whoami']);
+  assert.equal(entry.command, process.execPath);
+  assert.equal(entry.env.MAGICSWORD_CONFIG, f.path);
+});
+
+test('adding a profile warns when a CLI registration reads a different config file', (t) => {
+  const f = configure(t);
+  const target = join(f.root, '.codex', 'config.toml');
+  mkdirSync(join(target, '..'), { recursive: true });
+  const contents = '[mcp_servers.magicsword]\ncommand = "node"\n\n[mcp_servers.magicsword.env]\nMAGICSWORD_CONFIG = "/elsewhere/mcp.json"\n';
+  writeFileSync(target, contents);
+  const result = f.run(['--profile', 'boxer', '--api-key', keys.boxer, '--client', 'codex'], { CODEX_HOME: join(f.root, '.codex') });
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.stdout, /reads .*elsewhere.*mcp\.json, not /);
+  assert.doesNotMatch(result.stdout, /It reads this profile/);
+  assert.equal(readFileSync(target, 'utf8'), contents);
+});
+
 test('adding a profile leaves an existing Codex or Claude Code registration untouched', (t) => {
   for (const [client, relative, contents] of [
     ['codex', ['.codex', 'config.toml'], `[mcp_servers.magicsword]\ncommand = "node"\n\n[mcp_servers.magicsword.env]\nMAGICSWORD_API_KEY = "${keys.legacy}"\n`],

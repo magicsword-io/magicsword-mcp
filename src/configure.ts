@@ -1,4 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { stdin, stdout } from 'node:process';
@@ -6,7 +8,7 @@ import {
   configPath, DEFAULT_BASE_URL, isValidEnvName, isValidMagicSwordApiKey, isValidProfileName, LEGACY_PROFILE, normalizeBaseUrl,
   type StoredMagicSwordConfig, type StoredProfile,
 } from './config.js';
-import { atomicPrivateWrite, CLIENTS, hasCliRegistration, registerClient, serverDefinition, type SetupClient } from './client-setup.js';
+import { atomicPrivateWrite, CLIENTS, cliRegistration, registerClient, serverDefinition, type SetupClient } from './client-setup.js';
 import { allTools } from './tools/index.js';
 
 interface ConfigureOptions {
@@ -152,13 +154,16 @@ function setDefaultProfile(path: string, name: string): void {
     stdout.write('Cleared the default profile. Tools need an org argument on every call.\n');
     return;
   }
-  const exists = name === LEGACY_PROFILE
-    ? Boolean(process.env.MAGICSWORD_API_KEY ?? cfg.apiKey)
-    : Boolean(cfg.profiles && Object.hasOwn(cfg.profiles, name));
-  if (!exists) throw new Error(`No profile named "${name}". Run magicsword-mcp configure --list-profiles.`);
+  if (name !== LEGACY_PROFILE && !(cfg.profiles && Object.hasOwn(cfg.profiles, name))) {
+    throw new Error(`No profile named "${name}". Run magicsword-mcp configure --list-profiles.`);
+  }
   next.defaultProfile = name;
   writeConfig(path, next);
   stdout.write(`Tools now act on "${name}" when no org is named.\n`);
+  // The legacy key may live only in the MCP client's settings, which this shell cannot see.
+  if (name === LEGACY_PROFILE && process.env.MAGICSWORD_API_KEY === undefined && cfg.apiKey === undefined) {
+    stdout.write('No top-level key is saved here, so your MCP client must provide MAGICSWORD_API_KEY; otherwise every call fails until you choose another default.\n');
+  }
 }
 
 function register(client: SetupClient | undefined, baseUrl: string, clientConfig: string | undefined, keepMagicSwordEnv = false): void {
@@ -214,9 +219,16 @@ async function configureProfile(opts: ConfigureOptions & { profile: string }): P
     stdout.write(`No default org is set, so tools need org on every call. Add --default to make "${opts.profile}" the default.\n`);
   }
   stdout.write(`A running magicsword server picks this up on its next tool call. Pass org: "${opts.profile}" to use it.\n`);
-  if (opts.client && hasCliRegistration(opts.client)) {
+  const existing = opts.client ? cliRegistration(opts.client) : undefined;
+  if (opts.client && existing) {
     // Re-adding would replace the entry and drop variables it provides; the server reads new profiles itself.
-    stdout.write(`magicsword is already registered with ${opts.client}; left unchanged. It reads this profile from ${path}.\n`);
+    const reads = resolve(existing.configPath ?? join(homedir(), '.magicsword', 'mcp.json'));
+    if (reads === resolve(path)) {
+      stdout.write(`magicsword is already registered with ${opts.client}; left unchanged. It reads this profile from ${path}.\n`);
+    } else {
+      stdout.write(`magicsword is already registered with ${opts.client}, but that registration reads ${reads}, not ${path}. ` +
+        `Left unchanged: rerun with MAGICSWORD_CONFIG=${reads}, or update MAGICSWORD_CONFIG in ${opts.client}, to use this profile there.\n`);
+    }
   } else if (opts.client) {
     register(opts.client, normalizeBaseUrl(cfg.baseUrl ?? DEFAULT_BASE_URL), opts.clientConfig, true);
   }

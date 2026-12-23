@@ -58,14 +58,30 @@ const SERVER_OWNED_ENV = new Set(['MAGICSWORD_API_KEY', 'MAGICSWORD_BASE_URL', '
  * replaces the whole entry, so profile setup leaves an existing one alone instead of re-adding it.
  */
 export function hasCliRegistration(client: SetupClient): boolean {
-  if (client !== 'codex' && client !== 'claude-code') return false;
+  return cliRegistration(client) !== undefined;
+}
+
+/**
+ * The existing CLI-managed registration, with the MAGICSWORD_CONFIG it sets (undefined when it sets
+ * none, so the server uses the default path). Returns undefined when there is no registration.
+ */
+export function cliRegistration(client: SetupClient): { configPath?: string } | undefined {
+  if (client !== 'codex' && client !== 'claude-code') return undefined;
   const contents = existingFile(clientConfigPath(client));
-  if (contents === undefined) return false;
-  if (client === 'codex') return /^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.[^\]]*)?\]\s*$/m.test(contents);
+  if (contents === undefined) return undefined;
+  if (client === 'codex') {
+    if (!/^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.[^\]]*)?\]\s*$/m.test(contents)) return undefined;
+    const section = contents.split(/^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.env)?\]\s*$/m).slice(1).map((part) => part.split(/^\s*\[/m)[0]).join('\n');
+    // Matches both `MAGICSWORD_CONFIG = "..."` in an env table and the inline `env = { ... }` form.
+    const configured = /MAGICSWORD_CONFIG\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(section)?.[1];
+    return { configPath: configured?.replace(/\\(.)/g, '$1') };
+  }
   try {
     const parsed: unknown = JSON.parse(contents);
-    return object(parsed) && object(parsed.mcpServers) && object(parsed.mcpServers.magicsword);
-  } catch { return false; }
+    if (!object(parsed) || !object(parsed.mcpServers) || !object(parsed.mcpServers.magicsword)) return undefined;
+    const env = parsed.mcpServers.magicsword.env;
+    return { configPath: object(env) && typeof env.MAGICSWORD_CONFIG === 'string' ? env.MAGICSWORD_CONFIG : undefined };
+  } catch { return undefined; }
 }
 
 export interface RegisterOptions {
@@ -106,7 +122,8 @@ export function registerClient(client: SetupClient, definition: ServerDefinition
     const env = options.keepMagicSwordEnv
       ? { ...definition.env, ...Object.fromEntries(previousEnv), MAGICSWORD_CONFIG: definition.env.MAGICSWORD_CONFIG }
       : { ...Object.fromEntries(previousEnv.filter(([key]) => !SERVER_OWNED_ENV.has(key))), ...definition.env };
-    const entry = { ...definition, env };
+    // Adding a profile keeps the rest of the entry (cwd, disabled, approvals, ...); first-time setup replaces it.
+    const entry = options.keepMagicSwordEnv && object(previous) ? { ...previous, ...definition, env } : { ...definition, env };
     backup(target, old);
     atomicPrivateWrite(target, `${JSON.stringify({ ...parsed, mcpServers: { ...(parsed.mcpServers as object ?? {}), magicsword: entry } }, null, 2)}\n`);
     return target;
