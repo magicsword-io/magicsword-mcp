@@ -161,9 +161,9 @@ function setDefaultProfile(path: string, name: string): void {
   stdout.write(`Tools now act on "${name}" when no org is named.\n`);
 }
 
-function register(client: SetupClient | undefined, baseUrl: string, clientConfig: string | undefined): void {
+function register(client: SetupClient | undefined, baseUrl: string, clientConfig: string | undefined, keepMagicSwordEnv = false): void {
   const definition = serverDefinition(configPath(), baseUrl);
-  const target = registerClient(client ?? 'manual', definition, clientConfig);
+  const target = registerClient(client ?? 'manual', definition, clientConfig, { keepMagicSwordEnv });
   if (target) {
     stdout.write(`Registered magicsword with ${client} in ${target}.\nRestart the client or start a new session to load its ${allTools.length} tools.\n`);
   } else {
@@ -198,10 +198,9 @@ async function configureProfile(opts: ConfigureOptions & { profile: string }): P
   if (baseUrl !== undefined) profile.baseUrl = baseUrl;
 
   const next: StoredMagicSwordConfig = { ...cfg, profiles: { ...(cfg.profiles ?? {}), [opts.profile]: profile } };
-  const legacyKeyPresent = process.env.MAGICSWORD_API_KEY !== undefined || cfg.apiKey !== undefined;
-  // The first and only profile becomes the default explicitly, so it works without an org argument.
-  const onlyProfile = !legacyKeyPresent && Object.keys(next.profiles!).length === 1 && cfg.defaultProfile === undefined;
-  if (opts.makeDefault || onlyProfile) next.defaultProfile = opts.profile;
+  // Never infer a default here: the running server may also have a MAGICSWORD_API_KEY from its MCP
+  // host that this shell cannot see, and quietly preferring the new org would switch tenants.
+  if (opts.makeDefault) next.defaultProfile = opts.profile;
   writeConfig(path, next);
   stdout.write(`\nSaved MagicSword org profile "${opts.profile}" to ${path} (mode 600).\n`);
   if (profile.apiKeyEnv) {
@@ -211,8 +210,11 @@ async function configureProfile(opts: ConfigureOptions & { profile: string }): P
       'usually do not inherit your terminal environment. Until it is set, calls for this profile fail.\n');
   }
   if (next.defaultProfile === opts.profile) stdout.write(`Tools act on "${opts.profile}" when no org is named.\n`);
+  else if (next.defaultProfile === undefined || next.defaultProfile === null) {
+    stdout.write(`No default org is set, so tools need org on every call. Add --default to make "${opts.profile}" the default.\n`);
+  }
   stdout.write(`A running magicsword server picks this up on its next tool call. Pass org: "${opts.profile}" to use it.\n`);
-  if (opts.client) register(opts.client, normalizeBaseUrl(cfg.baseUrl ?? DEFAULT_BASE_URL), opts.clientConfig);
+  if (opts.client) register(opts.client, normalizeBaseUrl(cfg.baseUrl ?? DEFAULT_BASE_URL), opts.clientConfig, true);
 }
 
 export async function runConfigure(rawArgs: string[]): Promise<void> {

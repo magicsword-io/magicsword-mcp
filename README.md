@@ -215,12 +215,13 @@ organization name and ID.
 
 - **Existing setups keep working.** The key from `MAGICSWORD_API_KEY` or the
   file's top-level `apiKey` is the `default` profile. With only that key, tools
-  behave exactly as before and `org` is optional. Re-registering a JSON client
-  (Claude Desktop, Cursor) keeps your own variables in its `magicsword` entry.
+  behave exactly as before and `org` is optional. `configure --profile … --client`
+  keeps everything already in the client's `magicsword` entry, including a
+  `MAGICSWORD_API_KEY` set there, and only points it at the saved file.
 - **No silent fallback between tenants.** Without a default, every call must
   name `org`; calls without it are rejected before reaching the Portal. A named
-  profile is the default only when the file says so (`configure` sets the first
-  profile you add as the default), so removing profiles never quietly promotes
+  profile is the default only when you choose it with `--default` or
+  `--default-profile`, so adding or removing profiles never quietly promotes
   another tenant. Set a default with `--profile <name> --default`
   or `--default-profile <name>`; clear it with `--default-profile none`.
   Removing the default profile never promotes another one in its place: `org`

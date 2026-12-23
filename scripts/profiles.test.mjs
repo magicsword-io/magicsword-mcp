@@ -291,20 +291,29 @@ test('per-org download folders avoid Windows device names', () => {
   }
 });
 
-test('re-registering a JSON client keeps host variables that env-backed profiles read', (t) => {
-  const f = configure(t, { apiKey: keys.legacy });
+test('re-registering a JSON client keeps host variables that profiles read', (t) => {
+  const existing = { mcpServers: { magicsword: { command: 'old', args: [], env: {
+    BOXER_KEY: keys.boxer, MAGICSWORD_API_KEY: keys.legacy, MAGICSWORD_BASE_URL: 'https://old.example',
+    MAGICSWORD_CONFIG: '/old/path.json', NOT_A_STRING: 7,
+  } }, other: { command: 'x' } } };
+
+  // Adding a profile keeps the client's own org, including a host-only MAGICSWORD_API_KEY.
+  const f = configure(t);
   const clientConfig = join(f.root, 'cursor-mcp.json');
-  writeFileSync(clientConfig, JSON.stringify({ mcpServers: { magicsword: { command: 'old', args: [], env: {
-    BOXER_KEY: keys.boxer, MAGICSWORD_API_KEY: keys.legacy, MAGICSWORD_BASE_URL: 'https://old.example', NOT_A_STRING: 7,
-  } }, other: { command: 'x' } } }));
-  const result = f.run(['--profile', 'boxer', '--api-key-env', 'BOXER_KEY', '--client', 'cursor', '--client-config', clientConfig]);
+  writeFileSync(clientConfig, JSON.stringify(existing));
+  let result = f.run(['--profile', 'boxer', '--api-key-env', 'BOXER_KEY', '--client', 'cursor', '--client-config', clientConfig]);
   assert.equal(result.status, 0, result.output);
-  const saved = JSON.parse(readFileSync(clientConfig, 'utf8'));
-  assert.equal(saved.mcpServers.magicsword.env.BOXER_KEY, keys.boxer, 'host variable kept');
-  assert.equal(saved.mcpServers.magicsword.env.MAGICSWORD_API_KEY, undefined, 'MagicSword keys are never copied back');
-  assert.equal(saved.mcpServers.magicsword.env.MAGICSWORD_BASE_URL, 'https://www.magicsword.io');
-  assert.equal(saved.mcpServers.magicsword.env.NOT_A_STRING, undefined);
-  assert.deepEqual(saved.mcpServers.other, { command: 'x' });
+  let env = JSON.parse(readFileSync(clientConfig, 'utf8')).mcpServers.magicsword.env;
+  assert.deepEqual(env, { BOXER_KEY: keys.boxer, MAGICSWORD_API_KEY: keys.legacy, MAGICSWORD_BASE_URL: 'https://old.example', MAGICSWORD_CONFIG: f.path });
+  assert.deepEqual(JSON.parse(readFileSync(clientConfig, 'utf8')).mcpServers.other, { command: 'x' });
+
+  // First-time setup rewrites MagicSword's own settings as before, and still keeps other variables.
+  const legacy = configure(t, { apiKey: keys.legacy });
+  writeFileSync(clientConfig, JSON.stringify(existing));
+  result = legacy.run(['--client', 'cursor', '--client-config', clientConfig]);
+  assert.equal(result.status, 0, result.output);
+  env = JSON.parse(readFileSync(clientConfig, 'utf8')).mcpServers.magicsword.env;
+  assert.deepEqual(env, { BOXER_KEY: keys.boxer, MAGICSWORD_CONFIG: legacy.path, MAGICSWORD_BASE_URL: 'https://www.magicsword.io' });
 });
 
 test('a default set while the server runs makes org optional without a restart', async (t) => {
@@ -528,12 +537,15 @@ test('configure --profile adds org profiles without touching the legacy key', (t
   assert.match(loneListing, /- boxer — key: config file/);
   assert.match(loneListing, /No default profile/);
 
-  // Adding the first profile to an empty config makes it the explicit default.
+  // Adding a profile never picks a default on its own: the server may have a host-only key this
+  // shell cannot see. --default is the only way to choose one.
   const first = configure(t);
   result = first.run(['--profile', 'boxer', '--api-key', keys.boxer]);
   assert.equal(result.status, 0, result.output);
+  assert.equal(first.saved().defaultProfile, undefined);
+  assert.match(result.stdout, /Add --default to make "boxer" the default/);
+  assert.equal(first.run(['--profile', 'boxer', '--default']).status, 0);
   assert.equal(first.saved().defaultProfile, 'boxer');
-  assert.match(result.stdout, /Tools act on "boxer" when no org is named/);
   assert.equal(first.run(['--profile', 'workshop', '--api-key', keys.workshop]).status, 0);
   assert.equal(first.saved().defaultProfile, 'boxer', 'later profiles do not move the default');
   assert.equal(f.saved().defaultProfile, 'default');

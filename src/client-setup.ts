@@ -50,7 +50,16 @@ function backup(target: string, contents: string | undefined): void {
   if (contents !== undefined) atomicPrivateWrite(`${target}.magicsword-backup.${randomUUID()}`, contents);
 }
 
-export function registerClient(client: SetupClient, definition: ServerDefinition, customPath?: string): string | undefined {
+export interface RegisterOptions {
+  /**
+   * Keep every variable in an existing magicsword entry, including a host-only MAGICSWORD_API_KEY or
+   * MAGICSWORD_BASE_URL, and only point MAGICSWORD_CONFIG at the saved file. Used when adding an org
+   * profile, which must not change or drop the org the client already serves.
+   */
+  keepMagicSwordEnv?: boolean;
+}
+
+export function registerClient(client: SetupClient, definition: ServerDefinition, customPath?: string, options: RegisterOptions = {}): string | undefined {
   if (client === 'manual') return undefined;
   const target = customPath ? resolve(customPath) : clientConfigPath(client);
   const old = existingFile(target);
@@ -70,13 +79,16 @@ export function registerClient(client: SetupClient, definition: ServerDefinition
     if (!object(parsed) || (parsed.mcpServers !== undefined && !object(parsed.mcpServers))) {
       throw new Error('Client configuration must contain an object with an optional mcpServers object.');
     }
-    // Keep host-provided variables (for example keys that apiKeyEnv profiles read); MagicSword's own
-    // settings are always rewritten so no saved key is copied back into the client config.
+    // Keep host-provided variables (for example keys that apiKeyEnv profiles read). First-time setup
+    // rewrites MagicSword's own settings, as before; adding a profile keeps them too.
     const previous = object(parsed.mcpServers) ? parsed.mcpServers.magicsword : undefined;
-    const kept = object(previous) && object(previous.env)
-      ? Object.fromEntries(Object.entries(previous.env).filter(([key, value]) => !key.startsWith('MAGICSWORD_') && typeof value === 'string'))
-      : {};
-    const entry = { ...definition, env: { ...kept, ...definition.env } };
+    const previousEnv = object(previous) && object(previous.env)
+      ? Object.entries(previous.env).filter(([, value]) => typeof value === 'string') as [string, string][]
+      : [];
+    const env = options.keepMagicSwordEnv
+      ? { ...definition.env, ...Object.fromEntries(previousEnv), MAGICSWORD_CONFIG: definition.env.MAGICSWORD_CONFIG }
+      : { ...Object.fromEntries(previousEnv.filter(([key]) => !key.startsWith('MAGICSWORD_'))), ...definition.env };
+    const entry = { ...definition, env };
     backup(target, old);
     atomicPrivateWrite(target, `${JSON.stringify({ ...parsed, mcpServers: { ...(parsed.mcpServers as object ?? {}), magicsword: entry } }, null, 2)}\n`);
     return target;
