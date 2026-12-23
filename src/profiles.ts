@@ -47,6 +47,7 @@ export class ProfileRegistry {
       }
       this.current = loaded;
       this.failure = undefined;
+      this.pruneClients(loaded);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (err instanceof ConfigFileError) {
@@ -110,12 +111,21 @@ export class ProfileRegistry {
     return { ok: true, profile: name, client: this.clientFor(profile, loaded), multiOrg };
   }
 
+  private static cacheKey(profile: Extract<ResolvedProfile, { ok: true }>, loaded: MagicSwordProfiles): string {
+    return [profile.name, profile.apiKey, profile.baseUrl, loaded.requestTimeoutMs, loaded.responseMaxBytes, loaded.getRetries].join('\0');
+  }
+
+  /** Drop clients for removed profiles or old keys so revoked keys are not kept in memory. */
+  private pruneClients(loaded: MagicSwordProfiles): void {
+    const live = new Set<string>();
+    for (const profile of loaded.profiles.values()) if (profile.ok) live.add(ProfileRegistry.cacheKey(profile, loaded));
+    for (const key of this.clients.keys()) if (!live.has(key)) this.clients.delete(key);
+  }
+
   private clientFor(profile: Extract<ResolvedProfile, { ok: true }>, loaded: MagicSwordProfiles): MagicSwordClient {
-    const cacheKey = [profile.name, profile.apiKey, profile.baseUrl, loaded.requestTimeoutMs, loaded.responseMaxBytes, loaded.getRetries].join('\0');
+    const cacheKey = ProfileRegistry.cacheKey(profile, loaded);
     let client = this.clients.get(cacheKey);
     if (!client) {
-      // Drop clients for an older key or URL of this profile so a rotated key is not kept in memory.
-      for (const key of this.clients.keys()) if (key.startsWith(`${profile.name}\0`)) this.clients.delete(key);
       client = new MagicSwordClient({
         apiKey: profile.apiKey,
         baseUrl: profile.baseUrl,

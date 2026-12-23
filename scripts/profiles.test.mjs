@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
+import { ProfileRegistry } from '../dist/profiles.js';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 // One server, several org profiles: each tool call picks the key with its `org` argument.
@@ -335,6 +336,22 @@ test('legacy: a malformed key on its own still stops startup with the same messa
     assert.equal(result.status, 1);
     assert.match(result.stderr, /MAGICSWORD_API_KEY is malformed/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('every successful reload drops cached clients for removed profiles and rotated keys', () => {
+  const profile = (name, apiKey) => [name, { name, ok: true, apiKey, baseUrl: 'https://www.magicsword.io', keySource: 'config file' }];
+  const config = (...entries) => ({ profiles: new Map(entries), defaultProfile: entries[0][0], fileFound: true, requestTimeoutMs: 1000, responseMaxBytes: 65536, getRetries: 0 });
+  let next = config(profile('boxer', keys.boxer), profile('workshop', keys.workshop));
+  const registry = new ProfileRegistry(next, 'test', () => next);
+  const cached = () => [...registry['clients'].keys()].map(key => key.split('\0').slice(0, 2).join(':'));
+  registry.resolve('boxer');
+  registry.resolve('workshop');
+  assert.deepEqual(cached().sort(), [`boxer:${keys.boxer}`, `workshop:${keys.workshop}`]);
+
+  // Rotate boxer and remove workshop; a call that touches neither still prunes both.
+  next = config(profile('boxer', keys.added), profile('legacy', keys.legacy));
+  registry.resolve('legacy');
+  assert.deepEqual(cached(), [`legacy:${keys.legacy}`]);
 });
 
 test('startup rejects the reserved profile names default and none', () => {
