@@ -244,6 +244,49 @@ test('legacy: an unreadable config file with MAGICSWORD_API_KEY keeps working ac
   }
 });
 
+test('deleting the config file revokes its profiles instead of rerouting to MAGICSWORD_API_KEY', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { defaultProfile: 'boxer', profiles: { boxer: { apiKey: keys.boxer } } });
+  const mcp = await connect(t, h, api.url, { MAGICSWORD_API_KEY: keys.legacy });
+  await mcp.call('whoami');
+  assert.equal(api.seen.at(-1).key, keys.boxer);
+  const calls = api.seen.length;
+
+  rmSync(h.path);
+  for (const args of [{}, { org: 'default' }, { org: 'boxer' }]) {
+    const result = await mcp.call('whoami', args);
+    assert.equal(result.isError, true);
+    assert.match(text(result), /config file was removed/);
+  }
+  assert.equal(api.seen.length, calls, 'no call reaches the environment key tenant');
+
+  h.write({ defaultProfile: 'boxer', profiles: { boxer: { apiKey: keys.boxer } } });
+  assert.equal((await mcp.call('whoami')).isError, undefined, 'restoring the file recovers');
+  assert.equal(api.seen.at(-1).key, keys.boxer);
+});
+
+test('a malformed legacy key fails only the default profile', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { apiKey: 'msk_bad', profiles: { boxer: { apiKey: keys.boxer } } });
+  const mcp = await connect(t, h, api.url);
+  const legacy = await mcp.call('whoami', { org: 'default' });
+  assert.equal(legacy.isError, true);
+  assert.match(text(legacy), /malformed/);
+  assert.equal((await mcp.call('whoami', { org: 'boxer' })).isError, undefined);
+  assert.equal(api.seen.at(-1).key, keys.boxer);
+});
+
+test('legacy: a malformed key on its own still stops startup with the same message', () => {
+  const root = mkdtempSync(join(tmpdir(), 'magicsword-profiles-'));
+  try {
+    const result = spawnSync(process.execPath, [server], {
+      env: cleanEnv({ MAGICSWORD_CONFIG: join(root, 'missing.json'), MAGICSWORD_API_KEY: 'msk_bad' }), encoding: 'utf8', input: '', timeout: 10_000,
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /MAGICSWORD_API_KEY is malformed/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('startup rejects a profiles entry that shadows the legacy "default" profile', () => {
   const root = mkdtempSync(join(tmpdir(), 'magicsword-profiles-'));
   try {
@@ -311,6 +354,9 @@ test('configure --profile validates input and refuses to overwrite an unreadable
   for (const [args, message] of [
     [['--profile', 'default', '--api-key', keys.boxer], /reserved/],
     [['--profile', 'bad name', '--api-key', keys.boxer], /lowercase letters/],
+    [['--profile', 'none', '--api-key', keys.boxer], /"none" is reserved/],
+    [['--default-profile', 'constructor'], /No profile named "constructor"/],
+    [['--remove-profile', 'tostring'], /No profile named "tostring"/],
     [['--profile', 'boxer'], /valid MagicSword API key/],
     [['--profile', 'boxer', '--api-key', keys.boxer, '--api-key-env', 'X'], /either --api-key or --api-key-env/],
     [['--default'], /require --profile/],

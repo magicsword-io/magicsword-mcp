@@ -224,14 +224,15 @@ organization name and ID.
   profiles, a new default, removed profiles and rotated keys take effect
   immediately. Removing a profile revokes it on the next call. If the file cannot
   be read or parsed (for example mid-edit), the last good configuration keeps
-  serving; if it is valid but has no usable keys or an invalid setting, every
-  call fails with the reason until it is fixed.
-- **A broken profile fails alone.** A missing env var or malformed key makes only
-  that profile's calls fail.
+  serving; if it is valid but has no usable keys or an invalid setting, or it is
+  deleted, every call fails with the reason until it is fixed. A deleted file
+  never falls back to `MAGICSWORD_API_KEY` without a restart.
+- **A broken profile fails alone.** A missing env var or malformed key, including
+  a malformed top-level key, makes only that profile's calls fail.
 - **Per-org downloads.** With several profiles, `download_policy` saves to
   `~/Downloads/MagicSword/<org>` unless you pass `output_directory`.
 - Remove a profile with `--remove-profile <name>`. Profile names use lowercase
-  letters, digits, `-` and `_`; `default` is reserved.
+  letters, digits, `-` and `_`; `default` and `none` are reserved.
 
 The resulting file looks like this:
 

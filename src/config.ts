@@ -37,6 +37,8 @@ export interface MagicSwordProfiles {
   profiles: Map<string, ResolvedProfile>;
   /** Profile used when a tool call names no org: the explicit defaultProfile, or the only profile. */
   defaultProfile?: string;
+  /** Whether the config file existed when this was loaded. */
+  fileFound: boolean;
   requestTimeoutMs: number;
   responseMaxBytes: number;
   getRetries: number;
@@ -102,21 +104,22 @@ function object(value: unknown): value is Record<string, unknown> {
 export class ConfigFileError extends Error {}
 
 /**
- * Read the saved config file. A missing file reads as empty. An unreadable or unparsable file
+ * Read the saved config file and whether it exists. A missing file reads as empty. An unreadable or unparsable file
  * also reads as empty at startup, as before; with `strict` it throws ConfigFileError instead,
  * so a live reload never mistakes a half-edited file for "no profiles".
  */
-export function readStoredConfig(path = configPath(), strict = false): StoredMagicSwordConfig {
+function readConfigFile(path: string, strict: boolean): { config: StoredMagicSwordConfig; found: boolean } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT' || !strict) return {};
+    const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+    if (missing || !strict) return { config: {}, found: !missing };
     throw new ConfigFileError('The MagicSword config file could not be read or is not valid JSON.');
   }
-  if (object(parsed)) return parsed as StoredMagicSwordConfig;
+  if (object(parsed)) return { config: parsed as StoredMagicSwordConfig, found: true };
   if (strict) throw new ConfigFileError('The MagicSword config file must contain a JSON object.');
-  return {};
+  return { config: {}, found: true };
 }
 
 function resolveProfile(name: string, stored: unknown, inheritedBaseUrl: string): ResolvedProfile {
@@ -156,21 +159,20 @@ function resolveProfile(name: string, stored: unknown, inheritedBaseUrl: string)
  * the server, so one bad tenant cannot take the others down.
  */
 export function loadProfiles({ strict = false }: { strict?: boolean } = {}): MagicSwordProfiles {
-  const stored = readStoredConfig(configPath(), strict);
+  const { config: stored, found: fileFound } = readConfigFile(configPath(), strict);
   const envKey = process.env.MAGICSWORD_API_KEY;
   const envUrl = process.env.MAGICSWORD_BASE_URL;
   const sharedBaseUrl = normalizeBaseUrl(envUrl ?? (typeof stored.baseUrl === 'string' ? stored.baseUrl : undefined) ?? DEFAULT_BASE_URL);
 
   const profiles = new Map<string, ResolvedProfile>();
   const legacyKey = (envKey ?? (typeof stored.apiKey === 'string' ? stored.apiKey : undefined))?.trim();
+  const legacyKeySource = envKey !== undefined ? 'env MAGICSWORD_API_KEY' : 'config file';
+  const legacyKeyError = 'MAGICSWORD_API_KEY is malformed. Mint a key in Magic Portal → Settings → API Keys.';
   if (legacyKey) {
-    if (!isValidMagicSwordApiKey(legacyKey)) {
-      throw new Error('MAGICSWORD_API_KEY is malformed. Mint a key in Magic Portal → Settings → API Keys.');
-    }
-    profiles.set(LEGACY_PROFILE, {
-      name: LEGACY_PROFILE, ok: true, apiKey: legacyKey, baseUrl: sharedBaseUrl,
-      keySource: envKey !== undefined ? 'env MAGICSWORD_API_KEY' : 'config file',
-    });
+    // A malformed legacy key fails only the "default" profile, so named profiles keep working.
+    profiles.set(LEGACY_PROFILE, isValidMagicSwordApiKey(legacyKey)
+      ? { name: LEGACY_PROFILE, ok: true, apiKey: legacyKey, baseUrl: sharedBaseUrl, keySource: legacyKeySource }
+      : { name: LEGACY_PROFILE, ok: false, error: legacyKeyError, keySource: legacyKeySource });
   }
 
   if (stored.profiles !== undefined) {
@@ -189,6 +191,11 @@ export function loadProfiles({ strict = false }: { strict?: boolean } = {}): Mag
   if (profiles.size === 0) {
     throw new Error('No MagicSword API key found. Run `magicsword-mcp configure` or set MAGICSWORD_API_KEY.');
   }
+  // With only a malformed legacy key there is nothing to serve: fail at startup, as before.
+  const legacy = profiles.get(LEGACY_PROFILE);
+  if (profiles.size === 1 && legacy && !legacy.ok) {
+    throw new Error(legacyKeyError);
+  }
 
   let defaultProfile: string | undefined;
   if (stored.defaultProfile !== undefined) {
@@ -203,6 +210,7 @@ export function loadProfiles({ strict = false }: { strict?: boolean } = {}): Mag
   return {
     profiles,
     defaultProfile,
+    fileFound,
     requestTimeoutMs: envInt('MAGICSWORD_REQUEST_TIMEOUT_MS', 30_000, 1_000, 120_000),
     responseMaxBytes: envInt('MAGICSWORD_RESPONSE_MAX_BYTES', 4 * 1024 * 1024, 64 * 1024, 16 * 1024 * 1024),
     getRetries: envInt('MAGICSWORD_GET_RETRIES', 2, 0, 3),

@@ -31,6 +31,7 @@ const VALUE_OPTIONS = [
 function profileName(value: string): string {
   const name = value.trim().toLowerCase();
   if (name === LEGACY_PROFILE) throw new Error('"default" is reserved for the top-level key. Omit --profile to configure it.');
+  if (name === 'none') throw new Error('"none" is reserved: --default-profile none clears the default.');
   if (!isValidProfileName(name)) throw new Error('Profile names use lowercase letters, digits, "-" or "_" (max 64).');
   return name;
 }
@@ -118,7 +119,7 @@ function listProfiles(path: string): void {
 
 function removeProfile(path: string, name: string): void {
   const cfg = readConfigForEdit(path);
-  if (!cfg.profiles || !(name in cfg.profiles)) throw new Error(`No profile named "${name}". Run magicsword-mcp configure --list-profiles.`);
+  if (!cfg.profiles || !Object.hasOwn(cfg.profiles, name)) throw new Error(`No profile named "${name}". Run magicsword-mcp configure --list-profiles.`);
   const { [name]: _removed, ...profiles } = cfg.profiles;
   const next: StoredMagicSwordConfig = { ...cfg, profiles };
   if (Object.keys(profiles).length === 0) delete next.profiles;
@@ -139,7 +140,7 @@ function setDefaultProfile(path: string, name: string): void {
   }
   const exists = name === LEGACY_PROFILE
     ? Boolean(process.env.MAGICSWORD_API_KEY ?? cfg.apiKey)
-    : Boolean(cfg.profiles && name in cfg.profiles);
+    : Boolean(cfg.profiles && Object.hasOwn(cfg.profiles, name));
   if (!exists) throw new Error(`No profile named "${name}". Run magicsword-mcp configure --list-profiles.`);
   next.defaultProfile = name;
   writeConfig(path, next);
@@ -160,7 +161,9 @@ function register(client: SetupClient | undefined, baseUrl: string, clientConfig
 async function configureProfile(opts: ConfigureOptions & { profile: string }): Promise<void> {
   const path = configPath();
   const cfg = readConfigForEdit(path);
-  const prior = isObject(cfg.profiles?.[opts.profile]) ? cfg.profiles![opts.profile] : undefined;
+  const prior = cfg.profiles && Object.hasOwn(cfg.profiles, opts.profile) && isObject(cfg.profiles[opts.profile])
+    ? cfg.profiles[opts.profile]
+    : undefined;
   const profile: StoredProfile = {};
   if (opts.apiKeyEnv) {
     profile.apiKeyEnv = opts.apiKeyEnv;

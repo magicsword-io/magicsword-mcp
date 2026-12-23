@@ -39,7 +39,13 @@ export class ProfileRegistry {
 
   private refresh(): { ok: true; loaded: MagicSwordProfiles } | { ok: false; error: string } {
     try {
-      this.current = this.load();
+      const loaded = this.load();
+      if (this.current.fileFound && !loaded.fileFound) {
+        // The config file was deleted. Revoke its profiles rather than quietly falling back to
+        // MAGICSWORD_API_KEY, which could send org-omitted calls to a different tenant.
+        throw new Error('The MagicSword config file was removed. Restore it, or restart the MCP client to use only MAGICSWORD_API_KEY.');
+      }
+      this.current = loaded;
       this.failure = undefined;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
