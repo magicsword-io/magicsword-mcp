@@ -19,6 +19,7 @@ const keys = {
   boxer: 'msk_fixture_boxer_0123456789abcdef',
   workshop: 'msk_fixture_workshop_0123456789abcdef',
   added: 'msk_fixture_added_0123456789abcdef',
+  failing: 'msk_fixture_failing_0123456789abcdef',
 };
 const orgFor = Object.fromEntries(Object.entries(keys).map(([name, key], i) => [key, { id: `00000000-0000-4000-8000-00000000000${i + 1}`, name: `Org ${name}` }]));
 const policyId = '00000000-0000-4000-8000-000000000101';
@@ -33,7 +34,8 @@ async function portal(t) {
     const path = new URL(request.url, 'http://localhost').pathname.replace('/api/public/v1', '');
     seen.push({ key, method: request.method, path, body: raw ? JSON.parse(raw) : undefined });
     response.setHeader('content-type', 'application/json');
-    if (!orgFor[key]) { response.statusCode = 401; response.end(JSON.stringify({ error: 'Invalid API key' })); return; }
+    if (!orgFor[key]) { response.statusCode = 401; response.end(JSON.stringify({ error: `Invalid API key ${key}` })); return; }
+    if (key === keys.failing && path === '/me') { response.statusCode = 500; response.end(JSON.stringify({ error: `boom for ${key}` })); return; }
     if (path === '/me') { response.end(JSON.stringify({ org: orgFor[key], key_id: `kid-${orgFor[key].name}`, scopes: ['policies:read'] })); return; }
     if (path === '/policies') { response.end(JSON.stringify({ policies: [] })); return; }
     if (path === `/policies/${policyId}/assign` && request.method === 'POST') {
@@ -132,6 +134,20 @@ test('strict tools accept org and still commit with only policy_id and the token
   const request = api.seen.at(-1);
   assert.equal(request.key, keys.workshop);
   assert.deepEqual(request.body, { confirmation_token: token }, 'org is not forwarded to the Portal');
+});
+
+test('list_orgs verify never relays Portal error text, which could echo a key', async (t) => {
+  const api = await portal(t);
+  const echoedKey = 'msk_fixture_revoked_0123456789abcdef';
+  const h = home(t, { profiles: { revoked: { apiKey: echoedKey }, broken: { apiKey: keys.failing }, boxer: { apiKey: keys.boxer } } });
+  const mcp = await connect(t, h, api.url);
+  const orgs = await mcp.call('list_orgs', { verify: true });
+  const rows = Object.fromEntries(orgs.structuredContent.profiles.map(row => [row.name, row]));
+  assert.match(rows.revoked.error, /rejected this key/);
+  assert.match(rows.broken.error, /HTTP 500/);
+  assert.equal(rows.boxer.status, 'verified');
+  const serialized = JSON.stringify(orgs);
+  assert.ok(!serialized.includes('msk_'), 'no key, even one echoed by the Portal, appears in the result');
 });
 
 test('legacy key, named profiles, defaultProfile and apiKeyEnv work together', async (t) => {

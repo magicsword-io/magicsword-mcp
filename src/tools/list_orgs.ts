@@ -1,7 +1,17 @@
 import { z } from 'zod';
 import { DEFAULT_BASE_URL } from '../config.js';
 import type { ProfileRegistry } from '../profiles.js';
-import { formatApiError, textError, textOk, type ToolResultContent } from './shared.js';
+import { MagicSwordApiError } from '../client.js';
+import { textError, textOk, type ToolResultContent } from './shared.js';
+
+/** Fixed wording only: Portal error text is never relayed, so a key echoed by a server cannot leak. */
+function verificationError(err: unknown): string {
+  if (!(err instanceof MagicSwordApiError)) return 'Could not reach the Portal for this profile.';
+  if (err.isPlanGate) return 'This org needs the Enterprise plan to use MCP.';
+  if (err.isAuthFailure) return 'The Portal rejected this key: it is missing, malformed, or revoked.';
+  if (err.isScopeFailure) return 'This key lacks the scope needed to identify its org.';
+  return `The Portal returned HTTP ${err.status} for this profile.`;
+}
 
 export const listOrgsTool = {
   name: 'list_orgs',
@@ -34,7 +44,7 @@ export const listOrgsTool = {
           const me = await resolved.client.me();
           return { ...row, status: 'verified', org: { id: me.org.id, name: me.org.name ?? null } };
         } catch (err) {
-          return { ...row, status: 'error', error: formatApiError(err).content[0].text };
+          return { ...row, status: 'error', error: verificationError(err) };
         }
       }
       return row;
