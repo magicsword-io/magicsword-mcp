@@ -441,6 +441,17 @@ test('configure --profile adds org profiles without touching the legacy key', (t
   result = promoted.run(['--default-profile', 'none']);
   assert.equal(promoted.saved().defaultProfile, null);
 
+  // Same when several profiles had no default and a removal leaves one.
+  const noDefault = configure(t, { profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } } });
+  assert.equal(noDefault.run(['--remove-profile', 'boxer']).status, 0);
+  assert.equal(noDefault.saved().defaultProfile, null);
+  const withLegacy = configure(t, { apiKey: keys.legacy, profiles: { boxer: { apiKey: keys.boxer } } });
+  assert.equal(withLegacy.run(['--remove-profile', 'boxer']).status, 0);
+  assert.equal(withLegacy.saved().defaultProfile, null, 'the legacy key counts as a profile');
+  const single = configure(t, { profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } }, defaultProfile: 'workshop' });
+  assert.equal(single.run(['--remove-profile', 'boxer']).status, 0);
+  assert.equal(single.saved().defaultProfile, 'workshop', 'an existing explicit default is kept');
+
   // An env-backed profile always explains that the MCP host must provide the variable.
   const envBacked = configure(t);
   result = envBacked.run(['--profile', 'boxer', '--api-key-env', 'BOXER_KEY'], { BOXER_KEY: keys.boxer });

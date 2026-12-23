@@ -130,12 +130,17 @@ function removeProfile(path: string, name: string): void {
   const { [name]: _removed, ...profiles } = cfg.profiles;
   const next: StoredMagicSwordConfig = { ...cfg, profiles };
   if (Object.keys(profiles).length === 0) delete next.profiles;
-  // Removing the default never promotes another org in its place: record an explicit "no default".
+  // Removing a profile never turns on a default that was not there: if the removed profile was the
+  // default, or several profiles had no default, record an explicit "no default" so a lone remaining
+  // profile is not promoted.
+  const legacyKeyPresent = process.env.MAGICSWORD_API_KEY !== undefined || cfg.apiKey !== undefined;
+  const profilesBefore = Object.keys(cfg.profiles).length + (legacyKeyPresent ? 1 : 0);
   const clearedDefault = next.defaultProfile === name;
-  if (clearedDefault) next.defaultProfile = null;
+  if (clearedDefault || (next.defaultProfile === undefined && profilesBefore > 1)) next.defaultProfile = null;
   writeConfig(path, next);
   stdout.write(`Removed profile "${name}" from ${path}.` +
-    (clearedDefault ? ' It was the default; tools now need an org argument until you choose one with --default-profile <name>.' : '') + '\n');
+    (clearedDefault ? ' It was the default.' : '') +
+    (next.defaultProfile === null ? ' Tools need an org argument until you choose a default with --default-profile <name>.' : '') + '\n');
 }
 
 function setDefaultProfile(path: string, name: string): void {
