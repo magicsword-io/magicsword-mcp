@@ -76,8 +76,17 @@ export function validatePolicyDownload(
     sha256: createHash('sha256').update(bytes).digest('hex'), projectionSummary };
 }
 
-export function policyDownloadDirectory(input?: string): string {
-  if (input === undefined) return join(homedir(), 'Downloads');
+/**
+ * Resolve where a policy download is saved. With several orgs configured the default is a
+ * per-org folder, so files from different customers are never mixed in one directory.
+ */
+export function policyDownloadDirectory(input?: string, orgProfile?: string): string {
+  if (input === undefined) {
+    if (!orgProfile) return join(homedir(), 'Downloads');
+    // Windows reserves device names such as con, nul and com1 as file names.
+    const folder = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(orgProfile) ? `${orgProfile}_` : orgProfile;
+    return join(homedir(), 'Downloads', 'MagicSword', folder);
+  }
   if (!input || /[\u0000-\u001f\u007f]/.test(input)) throw new Error('Invalid output directory.');
   const expanded = input === '~' ? homedir() : /^~[\\/]/.test(input) ? join(homedir(), input.slice(2)) : input;
   if (!isAbsolute(expanded)) throw new Error('Output directory must be an absolute path or start with ~/.');

@@ -23,11 +23,11 @@ const expectedTools = [
   'triage_alert', 'list_policies', 'create_policy', 'show_policy', 'download_policy', 'manage_policy_rules', 'apply_policy_to_endpoints',
   'flip_to_enforcing', 'list_customer_intel_feeds', 'list_intel_sources', 'manage_customer_intel_feed', 'manage_customer_intel_item',
   'upsert_customer_intel_items', 'manage_policy_intel_sources', 'upgrade_endpoints', 'request_endpoint_checkin',
-  'mint_enrollment_token', 'agent_install_instructions',
+  'mint_enrollment_token', 'agent_install_instructions', 'list_orgs',
 ];
 
 for (const mode of ['auto', 'legacy']) {
-  test(`all 30 tools use the expected HTTP contracts and confirmation flows (${mode} stdio)`, { timeout: 30000 }, async () => {
+  test(`all tools use the expected HTTP contracts and confirmation flows (${mode} stdio)`, { timeout: 30000 }, async () => {
     const outputDirectory = await mkdtemp(join(tmpdir(), 'mcp-download-stdio-'));
     const pending = [];
     const exercised = new Set();
@@ -142,6 +142,15 @@ for (const mode of ['auto', 'legacy']) {
         await call('invite_organization_member', inviteArgs, [write('POST', '/organization/invitations/preview', inviteArgs, malformed)], true);
       }
       await call('whoami', {}, [get('/me', { org: { id: id(1), name: 'Fixture' }, key_id: 'fixture-key', scopes: ['policies:read'] })]);
+      // A single legacy key keeps working unchanged: it is the "default" org, results are not relabeled,
+      // and naming it explicitly is accepted.
+      const legacyWhoami = await call('whoami', { org: 'default' }, [get('/me', { org: { id: id(1), name: 'Fixture' }, key_id: 'fixture-key', scopes: ['policies:read'] })]);
+      assert.match(legacyWhoami.content[0].text, /^Org: Fixture/);
+      assert.equal(legacyWhoami.structuredContent.magicsword_org, undefined);
+      await call('whoami', { org: 'someone-else' }, [], true);
+      const orgs = await call('list_orgs', {}, []);
+      assert.deepEqual(orgs.structuredContent.profiles.map(row => [row.name, row.default]), [['default', true]]);
+      assert.ok(!JSON.stringify(orgs).includes('msk_'));
       for (const format of ['wdac', 'applocker']) {
         const xml = Buffer.from(format === 'wdac' ? '<SiPolicy xmlns="urn:schemas-microsoft-com:sipolicy"/>' : '<AppLockerPolicy Version="1"/>');
         const bytes = format === 'wdac' ? Buffer.from(zipSync({ 'base.xml': xml })) : xml;

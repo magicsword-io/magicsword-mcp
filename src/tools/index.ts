@@ -26,9 +26,11 @@ import { upgradeEndpointsTool } from './upgrade_endpoints.js';
 import { requestEndpointCheckinTool } from './request_endpoint_checkin.js';
 import { showEndpointTool } from './show_endpoint.js';
 import { listAgentReleasesTool } from './list_agent_releases.js';
+import { listOrgsTool } from './list_orgs.js';
 import type { ToolAnnotations } from '@modelcontextprotocol/server';
 
-export const allTools = [
+/** Tools that act on one org and take the `org` profile argument. */
+export const orgTools = [
   listOrganizationMembersTool,
   listOrganizationInvitationsTool,
   inviteOrganizationMemberTool,
@@ -61,7 +63,13 @@ export const allTools = [
   agentInstallInstructionsTool,
 ];
 
+export { listOrgsTool };
+
+/** Every registered tool, for name and count checks. */
+export const allTools = [...orgTools, listOrgsTool];
+
 const READ_ONLY_TOOLS = new Set([
+  'list_orgs',
   'list_organization_members',
   'list_organization_invitations',
   'whoami',
@@ -90,6 +98,10 @@ const DESTRUCTIVE_TOOLS = new Set([
   'manage_policy_intel_sources',
   'upgrade_endpoints',
 ]);
+
+export function isReadOnlyTool(name: string): boolean {
+  return READ_ONLY_TOOLS.has(name);
+}
 
 export function annotationsForTool(name: string): ToolAnnotations {
   const readOnly = READ_ONLY_TOOLS.has(name);

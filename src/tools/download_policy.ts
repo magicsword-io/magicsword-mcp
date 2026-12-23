@@ -8,7 +8,7 @@ export const downloadPolicyTool = defineTool({
   description:
     'Download the current Windows policy as a WDAC XML ZIP (format=wdac, default) or compatible AppLocker XML (format=applocker). ' +
     'Requires policies:read and Enterprise agentless deployment access. Saves on the machine running this local MCP server, ' +
-    'in ~/Downloads by default or an explicitly requested absolute output_directory. Creates a new file without overwriting existing files. ' +
+    'in ~/Downloads by default (~/Downloads/MagicSword/<org> when several orgs are configured) or an explicitly requested absolute output_directory. Creates a new file without overwriting existing files. ' +
     'Returns the saved path, SHA256, version and byte count. AppLocker is a blocklist projection: review omitted rules before deployment. ' +
     'Preserves audit/enforcing mode; downloading does not install, assign, compile or enforce a policy. Never execute the downloaded file.',
   inputSchema: {
@@ -16,9 +16,9 @@ export const downloadPolicyTool = defineTool({
     format: z.enum(['wdac', 'applocker']).default('wdac').describe('WDAC ZIP or AppLocker XML'),
     output_directory: z.string().min(1).max(4096).optional().describe('Optional absolute local directory or ~/ path; defaults to ~/Downloads'),
   },
-  async handler({ policy_id, format, output_directory }, { client }) {
+  async handler({ policy_id, format, output_directory }, { client, profile, multiOrg }) {
     let directory: string;
-    try { directory = policyDownloadDirectory(output_directory); }
+    try { directory = policyDownloadDirectory(output_directory, multiOrg ? profile : undefined); }
     catch { return textError('Use an absolute output_directory or a ~/ path. The default is ~/Downloads.'); }
     try {
       const download = await client.downloadPolicy(policy_id, format);
