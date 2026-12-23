@@ -143,6 +143,7 @@ function resolveProfile(name: string, stored: unknown, inheritedBaseUrl: string)
   }
   let resolvedBaseUrl: string;
   try {
+    if (baseUrl !== undefined && typeof baseUrl !== 'string') throw new Error('baseUrl must be a string URL.');
     resolvedBaseUrl = baseUrl === undefined ? inheritedBaseUrl : normalizeBaseUrl(baseUrl);
   } catch (err) {
     return { name, ok: false, keySource, error: `Profile "${name}": ${err instanceof Error ? err.message : 'invalid baseUrl'}` };
@@ -162,17 +163,23 @@ export function loadProfiles({ strict = false }: { strict?: boolean } = {}): Mag
   const { config: stored, found: fileFound } = readConfigFile(configPath(), strict);
   const envKey = process.env.MAGICSWORD_API_KEY;
   const envUrl = process.env.MAGICSWORD_BASE_URL;
-  const sharedBaseUrl = normalizeBaseUrl(envUrl ?? (typeof stored.baseUrl === 'string' ? stored.baseUrl : undefined) ?? DEFAULT_BASE_URL);
+  if (envUrl === undefined && stored.baseUrl !== undefined && typeof stored.baseUrl !== 'string') {
+    throw new Error('MAGICSWORD_BASE_URL must be a valid absolute URL.');
+  }
+  const sharedBaseUrl = normalizeBaseUrl(envUrl ?? stored.baseUrl ?? DEFAULT_BASE_URL);
 
   const profiles = new Map<string, ResolvedProfile>();
-  const legacyKey = (envKey ?? (typeof stored.apiKey === 'string' ? stored.apiKey : undefined))?.trim();
+  const legacySource = envKey ?? stored.apiKey;
+  const legacyKey = typeof legacySource === 'string' ? legacySource.trim() : '';
   const legacyKeySource = envKey !== undefined ? 'env MAGICSWORD_API_KEY' : 'config file';
+  const noKeyError = 'No MagicSword API key found. Run `magicsword-mcp configure` or set MAGICSWORD_API_KEY.';
   const legacyKeyError = 'MAGICSWORD_API_KEY is malformed. Mint a key in Magic Portal → Settings → API Keys.';
-  if (legacyKey) {
-    // A malformed legacy key fails only the "default" profile, so named profiles keep working.
+  if (legacySource !== undefined) {
+    // A malformed or blank legacy key fails only the "default" profile, so named profiles keep
+    // working, and a lone named profile is never promoted to the default in its place.
     profiles.set(LEGACY_PROFILE, isValidMagicSwordApiKey(legacyKey)
       ? { name: LEGACY_PROFILE, ok: true, apiKey: legacyKey, baseUrl: sharedBaseUrl, keySource: legacyKeySource }
-      : { name: LEGACY_PROFILE, ok: false, error: legacyKeyError, keySource: legacyKeySource });
+      : { name: LEGACY_PROFILE, ok: false, error: legacyKey ? legacyKeyError : `The ${legacyKeySource} key is empty.`, keySource: legacyKeySource });
   }
 
   if (stored.profiles !== undefined) {
@@ -191,13 +198,11 @@ export function loadProfiles({ strict = false }: { strict?: boolean } = {}): Mag
     }
   }
 
-  if (profiles.size === 0) {
-    throw new Error('No MagicSword API key found. Run `magicsword-mcp configure` or set MAGICSWORD_API_KEY.');
-  }
-  // With only a malformed legacy key there is nothing to serve: fail at startup, as before.
+  if (profiles.size === 0) throw new Error(noKeyError);
+  // With only a blank or malformed legacy key there is nothing to serve: fail at startup, as before.
   const legacy = profiles.get(LEGACY_PROFILE);
   if (profiles.size === 1 && legacy && !legacy.ok) {
-    throw new Error(legacyKeyError);
+    throw new Error(legacyKey ? legacyKeyError : noKeyError);
   }
 
   let defaultProfile: string | undefined;

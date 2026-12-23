@@ -281,6 +281,43 @@ test('a malformed legacy key fails only the default profile', async (t) => {
   assert.equal(api.seen.at(-1).key, keys.boxer);
 });
 
+test('a blank MAGICSWORD_API_KEY never promotes a lone named profile to the default', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { apiKey: keys.legacy, profiles: { boxer: { apiKey: keys.boxer } } });
+  const mcp = await connect(t, h, api.url, { MAGICSWORD_API_KEY: '' });
+  const omitted = await mcp.call('whoami');
+  assert.equal(omitted.isError, true, 'org-omitted calls fail closed');
+  assert.match(text(omitted), /none is the default/);
+  assert.match(text(await mcp.call('whoami', { org: 'default' })), /key is empty/);
+  assert.equal(api.seen.length, 0);
+  assert.equal((await mcp.call('whoami', { org: 'boxer' })).isError, undefined);
+});
+
+test('a non-string baseUrl is rejected instead of falling back to production', async (t) => {
+  const api = await portal(t);
+  const shared = home(t, { apiKey: keys.legacy, baseUrl: 42 });
+  const result = spawnSync(process.execPath, [server], { env: cleanEnv({ MAGICSWORD_CONFIG: shared.path }), encoding: 'utf8', input: '', timeout: 10_000 });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /must be a valid absolute URL/);
+
+  const h = home(t, { profiles: { boxer: { apiKey: keys.boxer }, odd: { apiKey: keys.workshop, baseUrl: [api.url] } } });
+  const mcp = await connect(t, h, api.url);
+  const odd = await mcp.call('whoami', { org: 'odd' });
+  assert.equal(odd.isError, true);
+  assert.match(text(odd), /baseUrl must be a string URL/);
+});
+
+test('legacy: a blank key on its own still stops startup with the same message', () => {
+  const root = mkdtempSync(join(tmpdir(), 'magicsword-profiles-'));
+  try {
+    const result = spawnSync(process.execPath, [server], {
+      env: cleanEnv({ MAGICSWORD_CONFIG: join(root, 'missing.json'), MAGICSWORD_API_KEY: '' }), encoding: 'utf8', input: '', timeout: 10_000,
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /No MagicSword API key found/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('legacy: a malformed key on its own still stops startup with the same message', () => {
   const root = mkdtempSync(join(tmpdir(), 'magicsword-profiles-'));
   try {
@@ -353,6 +390,10 @@ test('configure --profile adds org profiles without touching the legacy key', (t
   result = f.run(['--remove-profile', 'workshop']);
   assert.equal(result.status, 0, result.output);
   assert.equal(f.saved().profiles, undefined);
+
+  // With one profile left and no explicit default, the listing shows the one the server will use.
+  const lone = configure(t, { profiles: { boxer: { apiKey: keys.boxer } } });
+  assert.match(lone.run(['--list-profiles']).stdout, /- boxer \(default\) — key: config file/);
   assert.equal(f.saved().defaultProfile, 'default');
 });
 

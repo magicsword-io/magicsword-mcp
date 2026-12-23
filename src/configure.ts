@@ -105,15 +105,20 @@ function writeConfig(path: string, cfg: StoredMagicSwordConfig): void {
 
 function listProfiles(path: string): void {
   const cfg = readConfigForEdit(path);
-  const rows: string[] = [];
-  const legacyKey = process.env.MAGICSWORD_API_KEY ?? cfg.apiKey;
-  if (legacyKey) rows.push(`- ${LEGACY_PROFILE}${cfg.defaultProfile === LEGACY_PROFILE ? ' (default)' : ''} — top-level key (${process.env.MAGICSWORD_API_KEY ? 'env MAGICSWORD_API_KEY' : 'config file'})`);
+  const entries: { name: string; detail: string }[] = [];
+  const envKey = process.env.MAGICSWORD_API_KEY;
+  if (envKey !== undefined || cfg.apiKey !== undefined) {
+    entries.push({ name: LEGACY_PROFILE, detail: `top-level key (${envKey !== undefined ? 'env MAGICSWORD_API_KEY' : 'config file'})` });
+  }
   for (const [name, profile] of Object.entries(cfg.profiles ?? {})) {
     const p = (isObject(profile) ? profile : {}) as StoredProfile;
     const source = p.apiKeyEnv ? `env ${p.apiKeyEnv}` : 'config file';
-    rows.push(`- ${name}${cfg.defaultProfile === name ? ' (default)' : ''} — key: ${source}${p.baseUrl ? ` — portal: ${p.baseUrl}` : ''}`);
+    entries.push({ name, detail: `key: ${source}${p.baseUrl ? ` — portal: ${p.baseUrl}` : ''}` });
   }
-  if (!cfg.defaultProfile && rows.length > 1) rows.push('No default profile: tools need an org argument on every call.');
+  // Same rule as the server: the explicit default, else the only profile.
+  const effectiveDefault = cfg.defaultProfile ?? (entries.length === 1 ? entries[0].name : undefined);
+  const rows = entries.map(({ name, detail }) => `- ${name}${name === effectiveDefault ? ' (default)' : ''} — ${detail}`);
+  if (!effectiveDefault && rows.length > 1) rows.push('No default profile: tools need an org argument on every call.');
   stdout.write(rows.length ? `MagicSword org profiles in ${path}:\n${rows.join('\n')}\n` : `No MagicSword org profiles in ${path}.\n`);
 }
 
