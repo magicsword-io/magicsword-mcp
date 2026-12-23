@@ -1,5 +1,5 @@
 import { MagicSwordClient } from './client.js';
-import { loadProfiles, type MagicSwordProfiles, type ResolvedProfile } from './config.js';
+import { ConfigFileError, loadProfiles, type MagicSwordProfiles, type ResolvedProfile } from './config.js';
 
 export type ProfileResolution =
   | { ok: true; profile: string; client: MagicSwordClient; multiOrg: boolean }
@@ -17,28 +17,41 @@ export interface ProfileSummary {
  * Hands each tool call the client for the org profile it names.
  *
  * The config is re-read on every call so a profile added with `magicsword-mcp configure --profile`
- * (or a rotated key) takes effect without restarting the MCP client. If a re-read fails, the last
- * good config keeps serving and the problem is logged to stderr.
+ * (or a rotated key) takes effect without restarting the MCP client. Two kinds of reload failure
+ * are handled differently:
+ * - the file cannot be read or parsed (for example mid-edit): keep serving the last good config,
+ *   rather than falling back to whatever the environment alone provides;
+ * - the file is valid but leaves no usable config (the last profile was removed, a default names a
+ *   missing profile): fail every call closed until it is fixed, so removing a key revokes it.
  */
 export class ProfileRegistry {
   private current: MagicSwordProfiles;
+  private failure: string | undefined;
   private readonly clients = new Map<string, MagicSwordClient>();
 
   constructor(
     initial: MagicSwordProfiles,
     private readonly userAgent: string,
-    private readonly load: () => MagicSwordProfiles = loadProfiles,
+    private readonly load: () => MagicSwordProfiles = () => loadProfiles({ strict: true }),
   ) {
     this.current = initial;
   }
 
-  private refresh(): MagicSwordProfiles {
+  private refresh(): { ok: true; loaded: MagicSwordProfiles } | { ok: false; error: string } {
     try {
       this.current = this.load();
+      this.failure = undefined;
     } catch (err) {
-      process.stderr.write(`magicsword-mcp: keeping the previous config; reload failed: ${err instanceof Error ? err.message : String(err)}\n`);
+      const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof ConfigFileError) {
+        process.stderr.write(`magicsword-mcp: keeping the previous config; ${message}\n`);
+      } else {
+        this.failure = message;
+        this.clients.clear();
+        process.stderr.write(`magicsword-mcp: config has no usable profiles; failing calls until fixed: ${message}\n`);
+      }
     }
-    return this.current;
+    return this.failure ? { ok: false, error: this.failure } : { ok: true, loaded: this.current };
   }
 
   /** Profile names and default as of the last load, for tool descriptions at startup. */
@@ -46,18 +59,25 @@ export class ProfileRegistry {
     return { names: [...this.current.profiles.keys()], defaultProfile: this.current.defaultProfile };
   }
 
-  list(): ProfileSummary[] {
-    const loaded = this.refresh();
-    return [...loaded.profiles.values()].map((p) => ({
-      name: p.name,
-      isDefault: p.name === loaded.defaultProfile,
-      keySource: p.keySource,
-      ...(p.ok ? { baseUrl: p.baseUrl } : { error: p.error }),
-    }));
+  list(): { ok: true; profiles: ProfileSummary[] } | { ok: false; error: string } {
+    const state = this.refresh();
+    if (!state.ok) return state;
+    const { loaded } = state;
+    return {
+      ok: true,
+      profiles: [...loaded.profiles.values()].map((p) => ({
+        name: p.name,
+        isDefault: p.name === loaded.defaultProfile,
+        keySource: p.keySource,
+        ...(p.ok ? { baseUrl: p.baseUrl } : { error: p.error }),
+      })),
+    };
   }
 
   resolve(requested: string | undefined): ProfileResolution {
-    const loaded = this.refresh();
+    const state = this.refresh();
+    if (!state.ok) return { ok: false, error: `MagicSword config error: ${state.error}` };
+    const { loaded } = state;
     const names = [...loaded.profiles.keys()];
     const multiOrg = names.length > 1;
     const name = requested?.trim().toLowerCase() || loaded.defaultProfile;

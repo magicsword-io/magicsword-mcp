@@ -98,14 +98,25 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Read the saved config file. A missing or unparsable file reads as empty, as before. */
-export function readStoredConfig(path = configPath()): StoredMagicSwordConfig {
+/** The config file exists but could not be read or parsed; a reload should keep the last good config. */
+export class ConfigFileError extends Error {}
+
+/**
+ * Read the saved config file. A missing file reads as empty. An unreadable or unparsable file
+ * also reads as empty at startup, as before; with `strict` it throws ConfigFileError instead,
+ * so a live reload never mistakes a half-edited file for "no profiles".
+ */
+export function readStoredConfig(path = configPath(), strict = false): StoredMagicSwordConfig {
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    return object(parsed) ? (parsed as StoredMagicSwordConfig) : {};
-  } catch {
-    return {};
+    parsed = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT' || !strict) return {};
+    throw new ConfigFileError('The MagicSword config file could not be read or is not valid JSON.');
   }
+  if (object(parsed)) return parsed as StoredMagicSwordConfig;
+  if (strict) throw new ConfigFileError('The MagicSword config file must contain a JSON object.');
+  return {};
 }
 
 function resolveProfile(name: string, stored: unknown, inheritedBaseUrl: string): ResolvedProfile {
@@ -144,8 +155,8 @@ function resolveProfile(name: string, stored: unknown, inheritedBaseUrl: string)
  * file's `profiles` object. A broken named profile is reported when used instead of stopping
  * the server, so one bad tenant cannot take the others down.
  */
-export function loadProfiles(): MagicSwordProfiles {
-  const stored = readStoredConfig();
+export function loadProfiles({ strict = false }: { strict?: boolean } = {}): MagicSwordProfiles {
+  const stored = readStoredConfig(configPath(), strict);
   const envKey = process.env.MAGICSWORD_API_KEY;
   const envUrl = process.env.MAGICSWORD_BASE_URL;
   const sharedBaseUrl = normalizeBaseUrl(envUrl ?? (typeof stored.baseUrl === 'string' ? stored.baseUrl : undefined) ?? DEFAULT_BASE_URL);

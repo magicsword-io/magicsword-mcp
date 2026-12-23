@@ -69,14 +69,14 @@ function labelResult(result: ToolResultContent, profile: string): ToolResultCont
 
 function orgArgument(registry: ProfileRegistry) {
   const { names, defaultProfile } = registry.snapshot();
-  const choices = `Configured at startup: ${names.join(', ')}; call list_orgs for the current list.`;
-  if (!defaultProfile) {
-    return z.string().min(1).max(64).describe(
-      `MagicSword org profile to act on. Required: several orgs are configured and none is the default. ${choices}`,
-    );
-  }
+  // Always optional in the schema: profiles and the default can change while the server runs, so
+  // "org is required when several orgs have no default" is enforced per call, not at startup.
   return z.string().min(1).max(64).optional().describe(
-    `MagicSword org profile to act on (a name from list_orgs, not an org ID). Defaults to "${defaultProfile}". ${choices}`,
+    'MagicSword org profile to act on (a name from list_orgs, not an org ID). ' +
+    (defaultProfile
+      ? `Omitted means the default profile ("${defaultProfile}" at startup). `
+      : 'Required: several orgs are configured and none is the default. ') +
+    `Configured at startup: ${names.join(', ')}; call list_orgs for the current list.`,
   );
 }
 

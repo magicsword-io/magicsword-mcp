@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { DEFAULT_BASE_URL } from '../config.js';
 import type { ProfileRegistry } from '../profiles.js';
-import { formatApiError, textOk, type ToolResultContent } from './shared.js';
+import { formatApiError, textError, textOk, type ToolResultContent } from './shared.js';
 
 export const listOrgsTool = {
   name: 'list_orgs',
@@ -15,7 +15,9 @@ export const listOrgsTool = {
     verify: z.boolean().optional().describe('Call the API for each profile to confirm its key and org'),
   },
   async handler({ verify }: { verify?: boolean }, { registry }: { registry: ProfileRegistry }): Promise<ToolResultContent> {
-    const summaries = registry.list();
+    const listed = registry.list();
+    if (!listed.ok) return textError(`MagicSword config error: ${listed.error}`);
+    const summaries = listed.profiles;
     const rows = await Promise.all(summaries.map(async (summary) => {
       const row: Record<string, unknown> = {
         name: summary.name,

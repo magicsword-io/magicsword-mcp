@@ -95,11 +95,12 @@ test('named profiles route each call to its own key and label the result', async
   const mcp = await connect(t, h, api.url);
 
   const whoami = (await mcp.tools()).find(tool => tool.name === 'whoami');
-  assert.deepEqual(whoami.inputSchema.required, ['org'], 'org is required when no default exists');
+  assert.deepEqual(whoami.inputSchema.required ?? [], [], 'org stays optional in the schema; the server enforces it per call');
+  assert.match(whoami.inputSchema.properties.org.description, /Required: several orgs/);
 
   const missing = await mcp.call('whoami');
   assert.equal(missing.isError, true);
-  assert.match(text(missing), /org/, 'the schema requires org before any API call');
+  assert.match(text(missing), /none is the default.*boxer, workshop/);
   assert.equal(api.seen.length, 0, 'no API call without an org');
 
   for (const [org, key] of [['boxer', keys.boxer], ['workshop', keys.workshop], ['BOXER', keys.boxer]]) {
@@ -179,6 +180,68 @@ test('a broken profile fails alone and a profile added later works without a res
 
   writeFileSync(h.path, '{ broken');
   assert.equal((await mcp.call('whoami', { org: 'added' })).isError, undefined, 'a bad edit keeps the last good config');
+});
+
+test('removing the last profile revokes it on the next call', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { profiles: { boxer: { apiKey: keys.boxer } } });
+  const mcp = await connect(t, h, api.url);
+  assert.equal((await mcp.call('whoami', { org: 'boxer' })).isError, undefined);
+  const calls = api.seen.length;
+
+  h.write({});
+  for (const args of [{}, { org: 'boxer' }]) {
+    const revoked = await mcp.call('whoami', args);
+    assert.equal(revoked.isError, true);
+    assert.match(text(revoked), /config error: No MagicSword API key found/);
+  }
+  assert.equal((await mcp.call('list_orgs')).isError, true);
+  assert.equal(api.seen.length, calls, 'a removed key is never used again');
+
+  h.write({ profiles: { workshop: { apiKey: keys.workshop } } });
+  assert.equal((await mcp.call('whoami')).isError, undefined, 'a fixed config serves again');
+  assert.equal(api.seen.at(-1).key, keys.workshop);
+});
+
+test('an unparsable file keeps the last good profiles instead of falling back to MAGICSWORD_API_KEY', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { defaultProfile: 'boxer', profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } } });
+  const mcp = await connect(t, h, api.url, { MAGICSWORD_API_KEY: keys.legacy });
+  await mcp.call('whoami');
+  assert.equal(api.seen.at(-1).key, keys.boxer);
+
+  writeFileSync(h.path, '{ "profiles": { "boxer": ');
+  const result = await mcp.call('whoami');
+  assert.equal(result.isError, undefined, text(result));
+  assert.match(text(result), /^\[org: boxer\]/);
+  assert.equal(api.seen.at(-1).key, keys.boxer, 'org-omitted calls stay on the named default');
+  await mcp.call('whoami', { org: 'workshop' });
+  assert.equal(api.seen.at(-1).key, keys.workshop);
+});
+
+test('a default set while the server runs makes org optional without a restart', async (t) => {
+  const api = await portal(t);
+  const profiles = { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } };
+  const h = home(t, { profiles });
+  const mcp = await connect(t, h, api.url);
+  assert.equal((await mcp.call('whoami')).isError, true);
+
+  h.write({ profiles, defaultProfile: 'workshop' });
+  const result = await mcp.call('whoami');
+  assert.equal(result.isError, undefined, text(result));
+  assert.equal(api.seen.at(-1).key, keys.workshop);
+});
+
+test('legacy: an unreadable config file with MAGICSWORD_API_KEY keeps working across calls', async (t) => {
+  const api = await portal(t);
+  const h = home(t);
+  writeFileSync(h.path, 'not json');
+  const mcp = await connect(t, h, api.url, { MAGICSWORD_API_KEY: keys.legacy });
+  for (let i = 0; i < 2; i++) {
+    const result = await mcp.call('whoami');
+    assert.equal(result.isError, undefined, text(result));
+    assert.equal(api.seen.at(-1).key, keys.legacy);
+  }
 });
 
 test('startup rejects a profiles entry that shadows the legacy "default" profile', () => {

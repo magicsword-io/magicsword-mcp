@@ -215,13 +215,17 @@ organization name and ID.
   file's top-level `apiKey` is the `default` profile. With only that key, tools
   behave exactly as before and `org` is optional.
 - **No silent fallback between tenants.** With several profiles and no default,
-  `org` is required on every call. Set a default with `--profile <name> --default`
+  every call must name `org`; calls without it are rejected before reaching the
+  Portal. Set a default with `--profile <name> --default`
   or `--default-profile <name>`; clear it with `--default-profile none`.
 - **Results are labeled.** With several profiles, every result starts with
   `[org: <name>]` and structured results include `magicsword_org`.
 - **No restart needed.** The server re-reads the file on each tool call, so new
-  profiles and rotated keys take effect immediately. If the file becomes
-  unreadable, the last good configuration keeps serving.
+  profiles, a new default, removed profiles and rotated keys take effect
+  immediately. Removing a profile revokes it on the next call. If the file cannot
+  be read or parsed (for example mid-edit), the last good configuration keeps
+  serving; if it is valid but has no usable keys or an invalid setting, every
+  call fails with the reason until it is fixed.
 - **A broken profile fails alone.** A missing env var or malformed key makes only
   that profile's calls fail.
 - **Per-org downloads.** With several profiles, `download_policy` saves to
