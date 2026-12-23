@@ -203,6 +203,14 @@ test('removing the last profile revokes it on the next call', async (t) => {
   assert.equal((await mcp.call('list_orgs')).isError, true);
   assert.equal(api.seen.length, calls, 'a removed key is never used again');
 
+  for (const replacement of [null, [], 'text']) {
+    h.write(replacement);
+    const revoked = await mcp.call('whoami', { org: 'boxer' });
+    assert.equal(revoked.isError, true, `${JSON.stringify(replacement)} must not keep the old key`);
+    assert.match(text(revoked), /must contain a JSON object/);
+  }
+  assert.equal(api.seen.length, calls, 'a removed key is never used again');
+
   h.write({ profiles: { workshop: { apiKey: keys.workshop } } });
   assert.equal((await mcp.call('whoami')).isError, undefined, 'a fixed config serves again');
   assert.equal(api.seen.at(-1).key, keys.workshop);

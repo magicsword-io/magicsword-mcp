@@ -118,7 +118,8 @@ function readConfigFile(path: string, strict: boolean): { config: StoredMagicSwo
     throw new ConfigFileError('The MagicSword config file could not be read or is not valid JSON.');
   }
   if (object(parsed)) return { config: parsed as StoredMagicSwordConfig, found: true };
-  if (strict) throw new ConfigFileError('The MagicSword config file must contain a JSON object.');
+  // Valid JSON that is not an object is a deliberate (if wrong) config, not a half-written file: fail closed.
+  if (strict) throw new Error('The MagicSword config file must contain a JSON object.');
   return { config: {}, found: true };
 }
 
