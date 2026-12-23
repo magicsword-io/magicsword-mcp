@@ -6,7 +6,7 @@ import {
   configPath, DEFAULT_BASE_URL, isValidEnvName, isValidMagicSwordApiKey, isValidProfileName, LEGACY_PROFILE, normalizeBaseUrl,
   type StoredMagicSwordConfig, type StoredProfile,
 } from './config.js';
-import { atomicPrivateWrite, CLIENTS, registerClient, serverDefinition, type SetupClient } from './client-setup.js';
+import { atomicPrivateWrite, CLIENTS, hasCliRegistration, registerClient, serverDefinition, type SetupClient } from './client-setup.js';
 import { allTools } from './tools/index.js';
 
 interface ConfigureOptions {
@@ -214,7 +214,12 @@ async function configureProfile(opts: ConfigureOptions & { profile: string }): P
     stdout.write(`No default org is set, so tools need org on every call. Add --default to make "${opts.profile}" the default.\n`);
   }
   stdout.write(`A running magicsword server picks this up on its next tool call. Pass org: "${opts.profile}" to use it.\n`);
-  if (opts.client) register(opts.client, normalizeBaseUrl(cfg.baseUrl ?? DEFAULT_BASE_URL), opts.clientConfig, true);
+  if (opts.client && hasCliRegistration(opts.client)) {
+    // Re-adding would replace the entry and drop variables it provides; the server reads new profiles itself.
+    stdout.write(`magicsword is already registered with ${opts.client}; left unchanged. It reads this profile from ${path}.\n`);
+  } else if (opts.client) {
+    register(opts.client, normalizeBaseUrl(cfg.baseUrl ?? DEFAULT_BASE_URL), opts.clientConfig, true);
+  }
 }
 
 export async function runConfigure(rawArgs: string[]): Promise<void> {

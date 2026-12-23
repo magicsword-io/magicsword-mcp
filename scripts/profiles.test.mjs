@@ -307,13 +307,33 @@ test('re-registering a JSON client keeps host variables that profiles read', (t)
   assert.deepEqual(env, { BOXER_KEY: keys.boxer, MAGICSWORD_API_KEY: keys.legacy, MAGICSWORD_BASE_URL: 'https://old.example', MAGICSWORD_CONFIG: f.path });
   assert.deepEqual(JSON.parse(readFileSync(clientConfig, 'utf8')).mcpServers.other, { command: 'x' });
 
-  // First-time setup rewrites MagicSword's own settings as before, and still keeps other variables.
+  // First-time setup rewrites only the variables it owns, as before, and keeps the rest,
+  // including profile key variables that happen to start with MAGICSWORD_.
   const legacy = configure(t, { apiKey: keys.legacy });
-  writeFileSync(clientConfig, JSON.stringify(existing));
+  writeFileSync(clientConfig, JSON.stringify({ mcpServers: { magicsword: { ...existing.mcpServers.magicsword,
+    env: { ...existing.mcpServers.magicsword.env, MAGICSWORD_BOXER_KEY: keys.boxer } } } }));
   result = legacy.run(['--client', 'cursor', '--client-config', clientConfig]);
   assert.equal(result.status, 0, result.output);
   env = JSON.parse(readFileSync(clientConfig, 'utf8')).mcpServers.magicsword.env;
-  assert.deepEqual(env, { BOXER_KEY: keys.boxer, MAGICSWORD_CONFIG: legacy.path, MAGICSWORD_BASE_URL: 'https://www.magicsword.io' });
+  assert.deepEqual(env, { BOXER_KEY: keys.boxer, MAGICSWORD_BOXER_KEY: keys.boxer, MAGICSWORD_CONFIG: legacy.path, MAGICSWORD_BASE_URL: 'https://www.magicsword.io' });
+});
+
+test('adding a profile leaves an existing Codex or Claude Code registration untouched', (t) => {
+  for (const [client, relative, contents] of [
+    ['codex', ['.codex', 'config.toml'], `[mcp_servers.magicsword]\ncommand = "node"\n\n[mcp_servers.magicsword.env]\nMAGICSWORD_API_KEY = "${keys.legacy}"\n`],
+    ['claude-code', ['.claude', '.claude.json'], JSON.stringify({ mcpServers: { magicsword: { command: 'node', env: { MAGICSWORD_API_KEY: keys.legacy } } } })],
+  ]) {
+    const f = configure(t);
+    const target = join(f.root, ...relative);
+    mkdirSync(join(target, '..'), { recursive: true });
+    writeFileSync(target, contents);
+    const result = f.run(['--profile', 'boxer', '--api-key', keys.boxer, '--client', client],
+      { CODEX_HOME: join(f.root, '.codex'), CLAUDE_CONFIG_DIR: join(f.root, '.claude') });
+    assert.equal(result.status, 0, `${client}: ${result.output}`);
+    assert.match(result.stdout, new RegExp(`already registered with ${client}; left unchanged`));
+    assert.equal(readFileSync(target, 'utf8'), contents, `${client} settings are not rewritten`);
+    assert.ok(!result.output.includes(keys.legacy));
+  }
 });
 
 test('a default set while the server runs makes org optional without a restart', async (t) => {

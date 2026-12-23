@@ -50,6 +50,24 @@ function backup(target: string, contents: string | undefined): void {
   if (contents !== undefined) atomicPrivateWrite(`${target}.magicsword-backup.${randomUUID()}`, contents);
 }
 
+/** Variables setup writes itself; anything else in a client entry (such as profile key variables) is kept. */
+const SERVER_OWNED_ENV = new Set(['MAGICSWORD_API_KEY', 'MAGICSWORD_BASE_URL', 'MAGICSWORD_CONFIG']);
+
+/**
+ * Whether a CLI-managed client (Codex, Claude Code) already has a magicsword server. Their `mcp add`
+ * replaces the whole entry, so profile setup leaves an existing one alone instead of re-adding it.
+ */
+export function hasCliRegistration(client: SetupClient): boolean {
+  if (client !== 'codex' && client !== 'claude-code') return false;
+  const contents = existingFile(clientConfigPath(client));
+  if (contents === undefined) return false;
+  if (client === 'codex') return /^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.[^\]]*)?\]\s*$/m.test(contents);
+  try {
+    const parsed: unknown = JSON.parse(contents);
+    return object(parsed) && object(parsed.mcpServers) && object(parsed.mcpServers.magicsword);
+  } catch { return false; }
+}
+
 export interface RegisterOptions {
   /**
    * Keep every variable in an existing magicsword entry, including a host-only MAGICSWORD_API_KEY or
@@ -87,7 +105,7 @@ export function registerClient(client: SetupClient, definition: ServerDefinition
       : [];
     const env = options.keepMagicSwordEnv
       ? { ...definition.env, ...Object.fromEntries(previousEnv), MAGICSWORD_CONFIG: definition.env.MAGICSWORD_CONFIG }
-      : { ...Object.fromEntries(previousEnv.filter(([key]) => !key.startsWith('MAGICSWORD_'))), ...definition.env };
+      : { ...Object.fromEntries(previousEnv.filter(([key]) => !SERVER_OWNED_ENV.has(key))), ...definition.env };
     const entry = { ...definition, env };
     backup(target, old);
     atomicPrivateWrite(target, `${JSON.stringify({ ...parsed, mcpServers: { ...(parsed.mcpServers as object ?? {}), magicsword: entry } }, null, 2)}\n`);
