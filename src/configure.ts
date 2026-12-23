@@ -223,7 +223,9 @@ async function configureProfile(opts: ConfigureOptions & { profile: string }): P
   if (opts.client && existing) {
     // Re-adding would replace the entry and drop variables it provides; the server reads new profiles itself.
     const reads = resolve(existing.configPath ?? join(homedir(), '.magicsword', 'mcp.json'));
-    if (reads === resolve(path)) {
+    if (existing.unknownConfigPath) {
+      stdout.write(`magicsword is already registered with ${opts.client}; left unchanged. Check that its MAGICSWORD_CONFIG is ${path}, or it will not see this profile.\n`);
+    } else if (reads === resolve(path)) {
       stdout.write(`magicsword is already registered with ${opts.client}; left unchanged. It reads this profile from ${path}.\n`);
     } else {
       stdout.write(`magicsword is already registered with ${opts.client}, but that registration reads ${reads}, not ${path}. ` +

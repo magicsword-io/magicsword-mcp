@@ -341,16 +341,24 @@ test('adding a profile keeps the rest of a JSON client entry', (t) => {
 });
 
 test('adding a profile warns when a CLI registration reads a different config file', (t) => {
-  const f = configure(t);
-  const target = join(f.root, '.codex', 'config.toml');
-  mkdirSync(join(target, '..'), { recursive: true });
-  const contents = '[mcp_servers.magicsword]\ncommand = "node"\n\n[mcp_servers.magicsword.env]\nMAGICSWORD_CONFIG = "/elsewhere/mcp.json"\n';
-  writeFileSync(target, contents);
-  const result = f.run(['--profile', 'boxer', '--api-key', keys.boxer, '--client', 'codex'], { CODEX_HOME: join(f.root, '.codex') });
-  assert.equal(result.status, 0, result.output);
-  assert.match(result.stdout, /reads .*elsewhere.*mcp\.json, not /);
-  assert.doesNotMatch(result.stdout, /It reads this profile/);
-  assert.equal(readFileSync(target, 'utf8'), contents);
+  for (const [form, env, expected] of [
+    ['env table', '\n[mcp_servers.magicsword.env]\nMAGICSWORD_CONFIG = "/elsewhere/mcp.json"\n', /reads .*elsewhere.*mcp\.json, not /],
+    ['quoted inline key', 'env = { "MAGICSWORD_CONFIG" = "/custom/mcp.json" }\n', /reads .*custom.*mcp\.json, not /],
+    ['literal string', "env = { MAGICSWORD_CONFIG = '/literal/mcp.json' }\n", /reads .*literal.*mcp\.json, not /],
+    ['multi-line string', 'env = { MAGICSWORD_CONFIG = \"\"\"/multi/line.json\"\"\" }\n', /Check that its MAGICSWORD_CONFIG is/],
+    ['empty string', 'env = { MAGICSWORD_CONFIG = "" }\n', /Check that its MAGICSWORD_CONFIG is/],
+  ]) {
+    const f = configure(t);
+    const target = join(f.root, '.codex', 'config.toml');
+    mkdirSync(join(target, '..'), { recursive: true });
+    const contents = `[mcp_servers.magicsword]\ncommand = "node"\n${env}`;
+    writeFileSync(target, contents);
+    const result = f.run(['--profile', 'boxer', '--api-key', keys.boxer, '--client', 'codex'], { CODEX_HOME: join(f.root, '.codex') });
+    assert.equal(result.status, 0, `${form}: ${result.output}`);
+    assert.match(result.stdout, expected, form);
+    assert.doesNotMatch(result.stdout, /It reads this profile/, form);
+    assert.equal(readFileSync(target, 'utf8'), contents);
+  }
 });
 
 test('adding a profile leaves an existing Codex or Claude Code registration untouched', (t) => {

@@ -65,16 +65,19 @@ export function hasCliRegistration(client: SetupClient): boolean {
  * The existing CLI-managed registration, with the MAGICSWORD_CONFIG it sets (undefined when it sets
  * none, so the server uses the default path). Returns undefined when there is no registration.
  */
-export function cliRegistration(client: SetupClient): { configPath?: string } | undefined {
+export function cliRegistration(client: SetupClient): { configPath?: string; unknownConfigPath?: boolean } | undefined {
   if (client !== 'codex' && client !== 'claude-code') return undefined;
   const contents = existingFile(clientConfigPath(client));
   if (contents === undefined) return undefined;
   if (client === 'codex') {
     if (!/^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.[^\]]*)?\]\s*$/m.test(contents)) return undefined;
     const section = contents.split(/^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.env)?\]\s*$/m).slice(1).map((part) => part.split(/^\s*\[/m)[0]).join('\n');
-    // Matches both `MAGICSWORD_CONFIG = "..."` in an env table and the inline `env = { ... }` form.
-    const configured = /MAGICSWORD_CONFIG\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(section)?.[1];
-    return { configPath: configured?.replace(/\\(.)/g, '$1') };
+    // Bare, "quoted" or 'literal' keys, basic or literal string values, in an env table or inline `env = { ... }`.
+    // Multi-line (triple-quoted) and empty values fall through to "unknown".
+    const match = /(?:^|[\s{,])(?:MAGICSWORD_CONFIG|"MAGICSWORD_CONFIG"|'MAGICSWORD_CONFIG')\s*=\s*(?:"(?!"")((?:[^"\\]|\\.)+)"|'(?!'')([^']+)')/m.exec(section);
+    if (match) return { configPath: match[1] !== undefined ? match[1].replace(/\\(.)/g, '$1') : match[2] };
+    // Mentioned in a form this light reader does not understand: do not guess the default path.
+    return section.includes('MAGICSWORD_CONFIG') ? { unknownConfigPath: true } : {};
   }
   try {
     const parsed: unknown = JSON.parse(contents);
