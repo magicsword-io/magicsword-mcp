@@ -25,7 +25,8 @@ export interface StoredProfile {
 export interface StoredMagicSwordConfig {
   apiKey?: string;
   baseUrl?: string;
-  defaultProfile?: string;
+  /** A profile name, or null for "no default, even with a single profile". */
+  defaultProfile?: string | null;
   profiles?: Record<string, StoredProfile>;
 }
 
@@ -207,7 +208,9 @@ export function loadProfiles({ strict = false }: { strict?: boolean } = {}): Mag
   }
 
   let defaultProfile: string | undefined;
-  if (stored.defaultProfile !== undefined) {
+  if (stored.defaultProfile === null) {
+    // Explicitly no default: every call must name an org.
+  } else if (stored.defaultProfile !== undefined) {
     if (typeof stored.defaultProfile !== 'string' || !profiles.has(stored.defaultProfile)) {
       throw new Error('defaultProfile in the MagicSword config names a profile that does not exist.');
     }

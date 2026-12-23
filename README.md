@@ -206,7 +206,9 @@ magicsword-mcp configure --list-profiles
 Every tool except `list_orgs` then takes an `org` argument with the profile
 name, for example "list endpoints in org boxer". Keys stay in
 `~/.magicsword/mcp.json` (mode 600) or, with `--api-key-env`, in an environment
-variable the MCP client starts the server with. Keys never appear in tool
+variable the MCP client starts the server with. GUI clients such as Claude
+Desktop and Cursor usually do not inherit your terminal environment, so set that
+variable in the client's server `env` settings or launch the client with it. Keys never appear in tool
 arguments, so they stay out of transcripts and logs. Call `list_orgs` to see the
 profiles; `list_orgs` with `verify: true` confirms each key and shows its real
 organization name and ID.
@@ -218,6 +220,8 @@ organization name and ID.
   every call must name `org`; calls without it are rejected before reaching the
   Portal. Set a default with `--profile <name> --default`
   or `--default-profile <name>`; clear it with `--default-profile none`.
+  Removing the default profile never promotes another one in its place: `org`
+  stays required until you choose a new default.
 - **Results are labeled.** With several profiles, every result starts with
   `[org: <name>]` and structured results include `magicsword_org`.
 - **No restart needed.** The server re-reads the file on each tool call, so new

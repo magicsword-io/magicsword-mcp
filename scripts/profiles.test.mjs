@@ -233,6 +233,17 @@ test('an unparsable file keeps the last good profiles instead of falling back to
   assert.equal(api.seen.at(-1).key, keys.workshop);
 });
 
+test('an explicit null default keeps org required even with one profile', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { defaultProfile: null, profiles: { workshop: { apiKey: keys.workshop } } });
+  const mcp = await connect(t, h, api.url);
+  const omitted = await mcp.call('whoami');
+  assert.equal(omitted.isError, true);
+  assert.match(text(omitted), /none is the default/);
+  assert.equal(api.seen.length, 0);
+  assert.equal((await mcp.call('whoami', { org: 'workshop' })).isError, undefined);
+});
+
 test('a default set while the server runs makes org optional without a restart', async (t) => {
   const api = await portal(t);
   const profiles = { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } };
@@ -415,6 +426,27 @@ test('configure --profile adds org profiles without touching the legacy key', (t
   result = f.run(['--remove-profile', 'workshop']);
   assert.equal(result.status, 0, result.output);
   assert.equal(f.saved().profiles, undefined);
+
+  // Removing the active default with one other profile left keeps org required instead of promoting it.
+  const promoted = configure(t, { defaultProfile: 'boxer', profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } } });
+  result = promoted.run(['--remove-profile', 'boxer']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.stdout, /need an org argument/);
+  assert.equal(promoted.saved().defaultProfile, null);
+  assert.doesNotMatch(promoted.run(['--list-profiles']).stdout, /\(default\)/);
+  assert.equal(promoted.run(['--api-key', keys.legacy]).status, 0, 'legacy setup keeps the explicit no-default');
+  assert.equal(promoted.saved().defaultProfile, null);
+  result = promoted.run(['--default-profile', 'workshop']);
+  assert.equal(promoted.saved().defaultProfile, 'workshop');
+  result = promoted.run(['--default-profile', 'none']);
+  assert.equal(promoted.saved().defaultProfile, null);
+
+  // An env-backed profile always explains that the MCP host must provide the variable.
+  const envBacked = configure(t);
+  result = envBacked.run(['--profile', 'boxer', '--api-key-env', 'BOXER_KEY'], { BOXER_KEY: keys.boxer });
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.stdout, /must start the server with BOXER_KEY set/);
+  assert.ok(!result.output.includes(keys.boxer));
 
   // With one profile left and no explicit default, the listing shows the one the server will use.
   const lone = configure(t, { profiles: { boxer: { apiKey: keys.boxer } } });

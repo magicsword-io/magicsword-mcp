@@ -116,9 +116,11 @@ function listProfiles(path: string): void {
     entries.push({ name, detail: `key: ${source}${p.baseUrl ? ` — portal: ${p.baseUrl}` : ''}` });
   }
   // Same rule as the server: the explicit default, else the only profile.
-  const effectiveDefault = cfg.defaultProfile ?? (entries.length === 1 ? entries[0].name : undefined);
+  const effectiveDefault = cfg.defaultProfile === null
+    ? undefined
+    : cfg.defaultProfile ?? (entries.length === 1 ? entries[0].name : undefined);
   const rows = entries.map(({ name, detail }) => `- ${name}${name === effectiveDefault ? ' (default)' : ''} — ${detail}`);
-  if (!effectiveDefault && rows.length > 1) rows.push('No default profile: tools need an org argument on every call.');
+  if (!effectiveDefault && rows.length > 0) rows.push('No default profile: tools need an org argument on every call.');
   stdout.write(rows.length ? `MagicSword org profiles in ${path}:\n${rows.join('\n')}\n` : `No MagicSword org profiles in ${path}.\n`);
 }
 
@@ -128,19 +130,21 @@ function removeProfile(path: string, name: string): void {
   const { [name]: _removed, ...profiles } = cfg.profiles;
   const next: StoredMagicSwordConfig = { ...cfg, profiles };
   if (Object.keys(profiles).length === 0) delete next.profiles;
+  // Removing the default never promotes another org in its place: record an explicit "no default".
   const clearedDefault = next.defaultProfile === name;
-  if (clearedDefault) delete next.defaultProfile;
+  if (clearedDefault) next.defaultProfile = null;
   writeConfig(path, next);
-  stdout.write(`Removed profile "${name}" from ${path}.${clearedDefault ? ' It was the default; no default is set now.' : ''}\n`);
+  stdout.write(`Removed profile "${name}" from ${path}.` +
+    (clearedDefault ? ' It was the default; tools now need an org argument until you choose one with --default-profile <name>.' : '') + '\n');
 }
 
 function setDefaultProfile(path: string, name: string): void {
   const cfg = readConfigForEdit(path);
   const next: StoredMagicSwordConfig = { ...cfg };
   if (name === 'none') {
-    delete next.defaultProfile;
+    next.defaultProfile = null;
     writeConfig(path, next);
-    stdout.write('Cleared the default profile. Tools need an org argument when several profiles exist.\n');
+    stdout.write('Cleared the default profile. Tools need an org argument on every call.\n');
     return;
   }
   const exists = name === LEGACY_PROFILE
@@ -192,8 +196,11 @@ async function configureProfile(opts: ConfigureOptions & { profile: string }): P
   if (opts.makeDefault) next.defaultProfile = opts.profile;
   writeConfig(path, next);
   stdout.write(`\nSaved MagicSword org profile "${opts.profile}" to ${path} (mode 600).\n`);
-  if (profile.apiKeyEnv && !process.env[profile.apiKeyEnv]) {
-    stdout.write(`${profile.apiKeyEnv} is not set in this shell. Set it in the environment your MCP client starts the server with.\n`);
+  if (profile.apiKeyEnv) {
+    // The key is deliberately not copied into client settings, so the host has to provide it.
+    stdout.write(`${process.env[profile.apiKeyEnv] ? '' : `${profile.apiKeyEnv} is not set in this shell. `}` +
+      `The MCP client must start the server with ${profile.apiKeyEnv} set; GUI clients such as Claude Desktop and Cursor ` +
+      'usually do not inherit your terminal environment. Until it is set, calls for this profile fail.\n');
   }
   if (opts.makeDefault) stdout.write(`Tools act on "${opts.profile}" when no org is named.\n`);
   stdout.write(`A running magicsword server picks this up on its next tool call. Pass org: "${opts.profile}" to use it.\n`);
@@ -237,7 +244,7 @@ export async function runConfigure(rawArgs: string[]): Promise<void> {
     // Keep saved org profiles; the top-level key and URL are rewritten exactly as before.
     const cfg: StoredMagicSwordConfig = {
       ...(isObject(existing.profiles) ? { profiles: existing.profiles } : {}),
-      ...(typeof existing.defaultProfile === 'string' ? { defaultProfile: existing.defaultProfile } : {}),
+      ...(typeof existing.defaultProfile === 'string' || existing.defaultProfile === null ? { defaultProfile: existing.defaultProfile } : {}),
       apiKey: apiKey.trim(),
       baseUrl,
     };
