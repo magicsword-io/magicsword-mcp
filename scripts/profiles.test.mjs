@@ -145,6 +145,11 @@ test('legacy key, named profiles, defaultProfile and apiKeyEnv work together', a
 
   assert.match(text(await mcp.call('whoami')), /^\[org: workshop\]/);
   assert.equal(api.seen.at(-1).key, keys.workshop);
+  const before = api.seen.length;
+  const blank = await mcp.call('whoami', { org: '   ' });
+  assert.equal(blank.isError, true, 'a blank org never falls back to the default');
+  assert.match(text(blank), /org is blank/);
+  assert.equal(api.seen.length, before);
   await mcp.call('whoami', { org: 'default' });
   assert.equal(api.seen.at(-1).key, keys.legacy);
   await mcp.call('whoami', { org: 'boxer' });
@@ -287,15 +292,17 @@ test('legacy: a malformed key on its own still stops startup with the same messa
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('startup rejects a profiles entry that shadows the legacy "default" profile', () => {
+test('startup rejects the reserved profile names default and none', () => {
   const root = mkdtempSync(join(tmpdir(), 'magicsword-profiles-'));
   try {
     const path = join(root, 'mcp.json');
-    writeFileSync(path, JSON.stringify({ profiles: { default: { apiKey: keys.boxer } } }));
-    const result = spawnSync(process.execPath, [server], { env: cleanEnv({ MAGICSWORD_CONFIG: path }), encoding: 'utf8', input: '', timeout: 10_000 });
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /"default" is reserved/);
-    assert.ok(!result.stderr.includes('msk_'));
+    for (const name of ['default', 'none']) {
+      writeFileSync(path, JSON.stringify({ profiles: { [name]: { apiKey: keys.boxer } } }));
+      const result = spawnSync(process.execPath, [server], { env: cleanEnv({ MAGICSWORD_CONFIG: path }), encoding: 'utf8', input: '', timeout: 10_000 });
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, new RegExp(`"${name}" is reserved`));
+      assert.ok(!result.stderr.includes('msk_'));
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

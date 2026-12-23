@@ -86,7 +86,11 @@ export class ProfileRegistry {
     const { loaded } = state;
     const names = [...loaded.profiles.keys()];
     const multiOrg = names.length > 1;
-    const name = requested?.trim().toLowerCase() || loaded.defaultProfile;
+    // An explicit but blank org is a mistake, never a request for the default tenant.
+    if (requested !== undefined && !requested.trim()) {
+      return { ok: false, error: `org is blank. Pass one of: ${names.join(', ')}, or omit org to use the default.` };
+    }
+    const name = requested?.trim().toLowerCase() ?? loaded.defaultProfile;
     if (!name) {
       return {
         ok: false,

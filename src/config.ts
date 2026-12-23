@@ -181,6 +181,9 @@ export function loadProfiles({ strict = false }: { strict?: boolean } = {}): Mag
       if (name === LEGACY_PROFILE) {
         throw new Error('The profile name "default" is reserved for the top-level apiKey. Rename it in the MagicSword config.');
       }
+      if (name === 'none') {
+        throw new Error('The profile name "none" is reserved. Rename it in the MagicSword config.');
+      }
       if (!isValidProfileName(name)) {
         throw new Error(`Invalid profile name in the MagicSword config. Use lowercase letters, digits, "-" or "_" (max 64).`);
       }
