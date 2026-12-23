@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { ProfileRegistry } from '../dist/profiles.js';
+import { policyDownloadDirectory } from '../dist/policy-download.js';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 // One server, several org profiles: each tool call picks the key with its `org` argument.
@@ -213,7 +214,7 @@ test('removing the last profile revokes it on the next call', async (t) => {
   assert.equal(api.seen.length, calls, 'a removed key is never used again');
 
   h.write({ profiles: { workshop: { apiKey: keys.workshop } } });
-  assert.equal((await mcp.call('whoami')).isError, undefined, 'a fixed config serves again');
+  assert.equal((await mcp.call('whoami', { org: 'workshop' })).isError, undefined, 'a fixed config serves again');
   assert.equal(api.seen.at(-1).key, keys.workshop);
 });
 
@@ -242,6 +243,52 @@ test('an explicit null default keeps org required even with one profile', async 
   assert.match(text(omitted), /none is the default/);
   assert.equal(api.seen.length, 0);
   assert.equal((await mcp.call('whoami', { org: 'workshop' })).isError, undefined);
+});
+
+test('a lone named profile needs org unless the file names it the default', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { profiles: { boxer: { apiKey: keys.boxer } } });
+  const mcp = await connect(t, h, api.url);
+  assert.match(text(await mcp.call('whoami')), /none is the default/);
+  assert.equal(api.seen.length, 0);
+  h.write({ profiles: { boxer: { apiKey: keys.boxer } }, defaultProfile: 'boxer' });
+  assert.equal((await mcp.call('whoami')).isError, undefined);
+});
+
+test('a live edit that leaves only the legacy key does not make it the default', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { apiKey: keys.legacy, profiles: { boxer: { apiKey: keys.boxer } } });
+  const mcp = await connect(t, h, api.url);
+  assert.equal((await mcp.call('whoami')).isError, true);
+  h.write({ apiKey: keys.legacy });
+  const omitted = await mcp.call('whoami');
+  assert.equal(omitted.isError, true, 'org stays required until a default is set or the client restarts');
+  assert.equal(api.seen.length, 0);
+  assert.equal((await mcp.call('whoami', { org: 'default' })).isError, undefined);
+  h.write({ apiKey: keys.legacy, defaultProfile: 'default' });
+  assert.equal((await mcp.call('whoami')).isError, undefined);
+});
+
+test('per-org download folders avoid Windows device names', () => {
+  for (const [org, folder] of [['boxer', 'boxer'], ['con', 'con_'], ['nul', 'nul_'], ['com1', 'com1_'], ['lpt9', 'lpt9_'], ['console', 'console']]) {
+    assert.equal(policyDownloadDirectory(undefined, org).split(/[\\/]/).at(-1), folder);
+  }
+});
+
+test('re-registering a JSON client keeps host variables that env-backed profiles read', (t) => {
+  const f = configure(t, { apiKey: keys.legacy });
+  const clientConfig = join(f.root, 'cursor-mcp.json');
+  writeFileSync(clientConfig, JSON.stringify({ mcpServers: { magicsword: { command: 'old', args: [], env: {
+    BOXER_KEY: keys.boxer, MAGICSWORD_API_KEY: keys.legacy, MAGICSWORD_BASE_URL: 'https://old.example', NOT_A_STRING: 7,
+  } }, other: { command: 'x' } } }));
+  const result = f.run(['--profile', 'boxer', '--api-key-env', 'BOXER_KEY', '--client', 'cursor', '--client-config', clientConfig]);
+  assert.equal(result.status, 0, result.output);
+  const saved = JSON.parse(readFileSync(clientConfig, 'utf8'));
+  assert.equal(saved.mcpServers.magicsword.env.BOXER_KEY, keys.boxer, 'host variable kept');
+  assert.equal(saved.mcpServers.magicsword.env.MAGICSWORD_API_KEY, undefined, 'MagicSword keys are never copied back');
+  assert.equal(saved.mcpServers.magicsword.env.MAGICSWORD_BASE_URL, 'https://www.magicsword.io');
+  assert.equal(saved.mcpServers.magicsword.env.NOT_A_STRING, undefined);
+  assert.deepEqual(saved.mcpServers.other, { command: 'x' });
 });
 
 test('a default set while the server runs makes org optional without a restart', async (t) => {
@@ -459,9 +506,20 @@ test('configure --profile adds org profiles without touching the legacy key', (t
   assert.match(result.stdout, /must start the server with BOXER_KEY set/);
   assert.ok(!result.output.includes(keys.boxer));
 
-  // With one profile left and no explicit default, the listing shows the one the server will use.
+  // A lone named profile is not a default unless the file says so; the listing matches the server.
   const lone = configure(t, { profiles: { boxer: { apiKey: keys.boxer } } });
-  assert.match(lone.run(['--list-profiles']).stdout, /- boxer \(default\) — key: config file/);
+  const loneListing = lone.run(['--list-profiles']).stdout;
+  assert.match(loneListing, /- boxer — key: config file/);
+  assert.match(loneListing, /No default profile/);
+
+  // Adding the first profile to an empty config makes it the explicit default.
+  const first = configure(t);
+  result = first.run(['--profile', 'boxer', '--api-key', keys.boxer]);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(first.saved().defaultProfile, 'boxer');
+  assert.match(result.stdout, /Tools act on "boxer" when no org is named/);
+  assert.equal(first.run(['--profile', 'workshop', '--api-key', keys.workshop]).status, 0);
+  assert.equal(first.saved().defaultProfile, 'boxer', 'later profiles do not move the default');
   assert.equal(f.saved().defaultProfile, 'default');
 });
 

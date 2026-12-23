@@ -70,8 +70,15 @@ export function registerClient(client: SetupClient, definition: ServerDefinition
     if (!object(parsed) || (parsed.mcpServers !== undefined && !object(parsed.mcpServers))) {
       throw new Error('Client configuration must contain an object with an optional mcpServers object.');
     }
+    // Keep host-provided variables (for example keys that apiKeyEnv profiles read); MagicSword's own
+    // settings are always rewritten so no saved key is copied back into the client config.
+    const previous = object(parsed.mcpServers) ? parsed.mcpServers.magicsword : undefined;
+    const kept = object(previous) && object(previous.env)
+      ? Object.fromEntries(Object.entries(previous.env).filter(([key, value]) => !key.startsWith('MAGICSWORD_') && typeof value === 'string'))
+      : {};
+    const entry = { ...definition, env: { ...kept, ...definition.env } };
     backup(target, old);
-    atomicPrivateWrite(target, `${JSON.stringify({ ...parsed, mcpServers: { ...(parsed.mcpServers as object ?? {}), magicsword: definition } }, null, 2)}\n`);
+    atomicPrivateWrite(target, `${JSON.stringify({ ...parsed, mcpServers: { ...(parsed.mcpServers as object ?? {}), magicsword: entry } }, null, 2)}\n`);
     return target;
   }
   backup(target, old);

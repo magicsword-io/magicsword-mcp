@@ -82,7 +82,10 @@ export function validatePolicyDownload(
  */
 export function policyDownloadDirectory(input?: string, orgProfile?: string): string {
   if (input === undefined) {
-    return orgProfile ? join(homedir(), 'Downloads', 'MagicSword', orgProfile) : join(homedir(), 'Downloads');
+    if (!orgProfile) return join(homedir(), 'Downloads');
+    // Windows reserves device names such as con, nul and com1 as file names.
+    const folder = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/.test(orgProfile) ? `${orgProfile}_` : orgProfile;
+    return join(homedir(), 'Downloads', 'MagicSword', folder);
   }
   if (!input || /[\u0000-\u001f\u007f]/.test(input)) throw new Error('Invalid output directory.');
   const expanded = input === '~' ? homedir() : /^~[\\/]/.test(input) ? join(homedir(), input.slice(2)) : input;

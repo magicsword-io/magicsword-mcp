@@ -39,7 +39,12 @@ export class ProfileRegistry {
 
   private refresh(): { ok: true; loaded: MagicSwordProfiles } | { ok: false; error: string } {
     try {
-      const loaded = this.load();
+      let loaded = this.load();
+      if (loaded.defaultIsImplicit && loaded.defaultProfile !== this.current.defaultProfile) {
+        // An inferred default is only adopted at startup. A live edit that leaves just the legacy key
+        // keeps the previous "name an org" rule until a default is set or the client restarts.
+        loaded = { ...loaded, defaultProfile: undefined, defaultIsImplicit: false };
+      }
       if (this.current.fileFound && !loaded.fileFound) {
         // The config file was deleted. Revoke its profiles rather than quietly falling back to
         // MAGICSWORD_API_KEY, which could send org-omitted calls to a different tenant.

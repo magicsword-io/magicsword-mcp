@@ -36,8 +36,10 @@ export type ResolvedProfile =
 
 export interface MagicSwordProfiles {
   profiles: Map<string, ResolvedProfile>;
-  /** Profile used when a tool call names no org: the explicit defaultProfile, or the only profile. */
+  /** Profile used when a tool call names no org: the explicit defaultProfile, or a lone legacy key. */
   defaultProfile?: string;
+  /** True when defaultProfile was inferred (a lone legacy key) rather than set in the file. */
+  defaultIsImplicit: boolean;
   /** Whether the config file existed when this was loaded. */
   fileFound: boolean;
   requestTimeoutMs: number;
@@ -215,13 +217,16 @@ export function loadProfiles({ strict = false }: { strict?: boolean } = {}): Mag
       throw new Error('defaultProfile in the MagicSword config names a profile that does not exist.');
     }
     defaultProfile = stored.defaultProfile;
-  } else if (profiles.size === 1) {
-    defaultProfile = [...profiles.keys()][0];
+  } else if (profiles.size === 1 && profiles.has(LEGACY_PROFILE)) {
+    // Only the classic single-key setup gets an implicit default. Named profiles become the
+    // default only when the file says so, so no edit can quietly promote a tenant.
+    defaultProfile = LEGACY_PROFILE;
   }
 
   return {
     profiles,
     defaultProfile,
+    defaultIsImplicit: defaultProfile !== undefined && stored.defaultProfile === undefined,
     fileFound,
     requestTimeoutMs: envInt('MAGICSWORD_REQUEST_TIMEOUT_MS', 30_000, 1_000, 120_000),
     responseMaxBytes: envInt('MAGICSWORD_RESPONSE_MAX_BYTES', 4 * 1024 * 1024, 64 * 1024, 16 * 1024 * 1024),

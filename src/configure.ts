@@ -115,10 +115,10 @@ function listProfiles(path: string): void {
     const source = p.apiKeyEnv ? `env ${p.apiKeyEnv}` : 'config file';
     entries.push({ name, detail: `key: ${source}${p.baseUrl ? ` — portal: ${p.baseUrl}` : ''}` });
   }
-  // Same rule as the server: the explicit default, else the only profile.
+  // Same rule as the server: the explicit default, else a lone legacy key.
   const effectiveDefault = cfg.defaultProfile === null
     ? undefined
-    : cfg.defaultProfile ?? (entries.length === 1 ? entries[0].name : undefined);
+    : cfg.defaultProfile ?? (entries.length === 1 && entries[0].name === LEGACY_PROFILE ? LEGACY_PROFILE : undefined);
   const rows = entries.map(({ name, detail }) => `- ${name}${name === effectiveDefault ? ' (default)' : ''} — ${detail}`);
   if (!effectiveDefault && rows.length > 0) rows.push('No default profile: tools need an org argument on every call.');
   stdout.write(rows.length ? `MagicSword org profiles in ${path}:\n${rows.join('\n')}\n` : `No MagicSword org profiles in ${path}.\n`);
@@ -198,7 +198,10 @@ async function configureProfile(opts: ConfigureOptions & { profile: string }): P
   if (baseUrl !== undefined) profile.baseUrl = baseUrl;
 
   const next: StoredMagicSwordConfig = { ...cfg, profiles: { ...(cfg.profiles ?? {}), [opts.profile]: profile } };
-  if (opts.makeDefault) next.defaultProfile = opts.profile;
+  const legacyKeyPresent = process.env.MAGICSWORD_API_KEY !== undefined || cfg.apiKey !== undefined;
+  // The first and only profile becomes the default explicitly, so it works without an org argument.
+  const onlyProfile = !legacyKeyPresent && Object.keys(next.profiles!).length === 1 && cfg.defaultProfile === undefined;
+  if (opts.makeDefault || onlyProfile) next.defaultProfile = opts.profile;
   writeConfig(path, next);
   stdout.write(`\nSaved MagicSword org profile "${opts.profile}" to ${path} (mode 600).\n`);
   if (profile.apiKeyEnv) {
@@ -207,7 +210,7 @@ async function configureProfile(opts: ConfigureOptions & { profile: string }): P
       `The MCP client must start the server with ${profile.apiKeyEnv} set; GUI clients such as Claude Desktop and Cursor ` +
       'usually do not inherit your terminal environment. Until it is set, calls for this profile fail.\n');
   }
-  if (opts.makeDefault) stdout.write(`Tools act on "${opts.profile}" when no org is named.\n`);
+  if (next.defaultProfile === opts.profile) stdout.write(`Tools act on "${opts.profile}" when no org is named.\n`);
   stdout.write(`A running magicsword server picks this up on its next tool call. Pass org: "${opts.profile}" to use it.\n`);
   if (opts.client) register(opts.client, normalizeBaseUrl(cfg.baseUrl ?? DEFAULT_BASE_URL), opts.clientConfig);
 }
