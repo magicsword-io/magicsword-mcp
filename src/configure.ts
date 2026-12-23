@@ -112,6 +112,9 @@ function listProfiles(path: string): void {
   if (envKey !== undefined || cfg.apiKey !== undefined) {
     entries.push({ name: LEGACY_PROFILE, detail: `top-level key (${envKey !== undefined ? 'env MAGICSWORD_API_KEY' : 'config file'})` });
   }
+  if (entries.length === 0 && cfg.defaultProfile === LEGACY_PROFILE) {
+    entries.push({ name: LEGACY_PROFILE, detail: 'top-level key provided by your MCP client (not visible here)' });
+  }
   for (const [name, profile] of Object.entries(cfg.profiles ?? {})) {
     const p = (isObject(profile) ? profile : {}) as StoredProfile;
     const source = p.apiKeyEnv ? `env ${p.apiKeyEnv}` : 'config file';
@@ -132,13 +135,11 @@ function removeProfile(path: string, name: string): void {
   const { [name]: _removed, ...profiles } = cfg.profiles;
   const next: StoredMagicSwordConfig = { ...cfg, profiles };
   if (Object.keys(profiles).length === 0) delete next.profiles;
-  // Removing a profile never turns on a default that was not there: if the removed profile was the
-  // default, or several profiles had no default, record an explicit "no default" so a lone remaining
-  // profile is not promoted.
-  const legacyKeyPresent = process.env.MAGICSWORD_API_KEY !== undefined || cfg.apiKey !== undefined;
-  const profilesBefore = Object.keys(cfg.profiles).length + (legacyKeyPresent ? 1 : 0);
+  // Removing a profile never turns on a default that was not chosen: if it was the default, or none
+  // was set, record an explicit "no default". The MCP client may hold a legacy key this shell cannot
+  // see, which would otherwise become the default after a restart.
   const clearedDefault = next.defaultProfile === name;
-  if (clearedDefault || (next.defaultProfile === undefined && profilesBefore > 1)) next.defaultProfile = null;
+  if (clearedDefault || next.defaultProfile === undefined) next.defaultProfile = null;
   writeConfig(path, next);
   stdout.write(`Removed profile "${name}" from ${path}.` +
     (clearedDefault ? ' It was the default.' : '') +

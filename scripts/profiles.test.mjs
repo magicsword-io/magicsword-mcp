@@ -324,6 +324,9 @@ test('--default-profile default works when the legacy key lives only in the MCP 
   assert.equal(result.status, 0, result.output);
   assert.equal(f.saved().defaultProfile, 'default');
   assert.match(result.stdout, /MCP client must provide MAGICSWORD_API_KEY/);
+  const listed = f.run(['--list-profiles']).stdout;
+  assert.match(listed, /- default \(default\) — top-level key provided by your MCP client/);
+  assert.match(listed, /- boxer — key: config file/);
 });
 
 test('adding a profile keeps the rest of a JSON client entry', (t) => {
@@ -583,6 +586,10 @@ test('configure --profile adds org profiles without touching the legacy key', (t
   const withLegacy = configure(t, { apiKey: keys.legacy, profiles: { boxer: { apiKey: keys.boxer } } });
   assert.equal(withLegacy.run(['--remove-profile', 'boxer']).status, 0);
   assert.equal(withLegacy.saved().defaultProfile, null, 'the legacy key counts as a profile');
+  // Even with no other profile visible here (the client may hold a legacy key), removal records no default.
+  const sole = configure(t, { profiles: { boxer: { apiKey: keys.boxer } } });
+  assert.equal(sole.run(['--remove-profile', 'boxer']).status, 0);
+  assert.equal(sole.saved().defaultProfile, null);
   const single = configure(t, { profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } }, defaultProfile: 'workshop' });
   assert.equal(single.run(['--remove-profile', 'boxer']).status, 0);
   assert.equal(single.saved().defaultProfile, 'workshop', 'an existing explicit default is kept');
