@@ -183,7 +183,7 @@ Manual setup prints a credential-free launch entry for other local stdio MCP
 clients. Unattended setup without `--client` writes only the MagicSword file.
 
 Restart the selected client or start a new session to load `magicsword` and its
-30 tools. Ask it to call `whoami` and then `list_endpoints` to verify access;
+31 tools. Ask it to call `whoami` and then `list_endpoints` to verify access;
 discovery alone does not verify API-key scopes. Claude Desktop logs are at
 `~/Library/Logs/Claude/mcp*.log` on macOS. Browser-only clients require a remote
 MCP transport; this package provides a local stdio server.
@@ -191,6 +191,61 @@ MCP transport; this package provides a local stdio server.
 If you need a per-client override instead of `~/.magicsword/mcp.json`, set
 `MAGICSWORD_API_KEY` and optionally `MAGICSWORD_BASE_URL` in that MCP host's
 environment. Keep API keys out of shared config snippets and screenshots.
+
+## Managing several orgs from one server
+
+An API key belongs to one org. To work across several tenants with one
+`magicsword` server, save each key as a named org profile:
+
+```sh
+magicsword-mcp configure --profile boxer --api-key msk_...
+magicsword-mcp configure --profile tth-workshop --api-key-env TTH_MAGICSWORD_KEY
+magicsword-mcp configure --list-profiles
+```
+
+Every tool except `list_orgs` then takes an `org` argument with the profile
+name, for example "list endpoints in org boxer". Keys stay in
+`~/.magicsword/mcp.json` (mode 600) or, with `--api-key-env`, in an environment
+variable the MCP client starts the server with. Keys never appear in tool
+arguments, so they stay out of transcripts and logs. Call `list_orgs` to see the
+profiles; `list_orgs` with `verify: true` confirms each key and shows its real
+organization name and ID.
+
+- **Existing setups keep working.** The key from `MAGICSWORD_API_KEY` or the
+  file's top-level `apiKey` is the `default` profile. With only that key, tools
+  behave exactly as before and `org` is optional.
+- **No silent fallback between tenants.** With several profiles and no default,
+  `org` is required on every call. Set a default with `--profile <name> --default`
+  or `--default-profile <name>`; clear it with `--default-profile none`.
+- **Results are labeled.** With several profiles, every result starts with
+  `[org: <name>]` and structured results include `magicsword_org`.
+- **No restart needed.** The server re-reads the file on each tool call, so new
+  profiles and rotated keys take effect immediately. If the file becomes
+  unreadable, the last good configuration keeps serving.
+- **A broken profile fails alone.** A missing env var or malformed key makes only
+  that profile's calls fail.
+- **Per-org downloads.** With several profiles, `download_policy` saves to
+  `~/Downloads/MagicSword/<org>` unless you pass `output_directory`.
+- Remove a profile with `--remove-profile <name>`. Profile names use lowercase
+  letters, digits, `-` and `_`; `default` is reserved.
+
+The resulting file looks like this:
+
+```json
+{
+  "apiKey": "msk_... (optional, the default profile)",
+  "baseUrl": "https://www.magicsword.io",
+  "defaultProfile": "boxer",
+  "profiles": {
+    "boxer": { "apiKey": "msk_..." },
+    "tth-workshop": { "apiKeyEnv": "TTH_MAGICSWORD_KEY" },
+    "staging": { "apiKey": "msk_...", "baseUrl": "https://staging.example.com" }
+  }
+}
+```
+
+A confirmation token from a preview only works with the key that created it, so
+a preview in one org cannot be committed in another.
 
 ## Microsoft Copilot Studio
 
@@ -230,6 +285,7 @@ for supported channels and connection behavior.
 
 | Tool                          | What it does                                                                                                                   |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `list_orgs`                   | Lists configured org profiles and the default, without keys; `verify: true` confirms each key's org. Other tools take `org`.   |
 | `whoami`                      | Returns organization, key id, and scopes. Always call first when troubleshooting.                                             |
 | `list_endpoint_groups`        | Lists organization computer groups and parent group IDs for assignment previews. Requires `endpoints:read`. |
 | `list_endpoints`              | Lists endpoints with optional platform / status / hostname-glob filtering.                                                     |
@@ -688,6 +744,10 @@ Attachments create a policy version and take effect as endpoints receive it.
 2. `~/.magicsword/mcp.json` (or `$MAGICSWORD_CONFIG`).
 3. Default base URL `https://www.magicsword.io`.
 
+Named profiles in `profiles` add to the `default` profile rather than replacing
+it. A profile's own `baseUrl` wins over both sources; otherwise it uses the
+shared base URL above.
+
 Optional transport controls are `MAGICSWORD_REQUEST_TIMEOUT_MS` (default
 30 seconds), `MAGICSWORD_RESPONSE_MAX_BYTES` (default 4 MiB), and
 `MAGICSWORD_GET_RETRIES` (default 2, maximum 3). Only idempotent GET requests
@@ -741,7 +801,7 @@ Tests validate `--help`, `--version`, production-default migration, private clie
 registration, preservation and rollback, configure validation, secret redaction,
 modern and legacy MCP startup, focused mutation confirmation, retry and timeout
 semantics, response-size bounds, malformed responses, write non-retry behavior,
-all 30 tools' HTTP contracts and confirmation flows over modern and legacy
+all 31 tools' HTTP contracts and confirmation flows, multi-org profile routing, over modern and legacy
 stdio, explicit filename round trips, invalid rule shapes, ambiguous inputs,
 actual mutation counts, and npm pack
 contents. `test:package` installs a production-only tarball and

@@ -3,6 +3,10 @@ import { MagicSwordApiError, type MagicSwordClient } from '../client.js';
 
 export interface ToolContext {
   client: MagicSwordClient;
+  /** Org profile this call resolved to. */
+  profile?: string;
+  /** True when more than one org profile is configured. */
+  multiOrg?: boolean;
 }
 
 export interface ToolResultContent {

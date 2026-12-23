@@ -1,16 +1,38 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { stdin, stdout } from 'node:process';
-import { configPath, DEFAULT_BASE_URL, isValidMagicSwordApiKey, normalizeBaseUrl, type StoredMagicSwordConfig } from './config.js';
+import {
+  configPath, DEFAULT_BASE_URL, isValidEnvName, isValidMagicSwordApiKey, isValidProfileName, LEGACY_PROFILE, normalizeBaseUrl,
+  type StoredMagicSwordConfig, type StoredProfile,
+} from './config.js';
 import { atomicPrivateWrite, CLIENTS, registerClient, serverDefinition, type SetupClient } from './client-setup.js';
+import { allTools } from './tools/index.js';
 
 interface ConfigureOptions {
   apiKey?: string;
+  apiKeyEnv?: string;
   baseUrl?: string;
   nonInteractive?: boolean;
   client?: SetupClient;
   clientConfig?: string;
+  profile?: string;
+  makeDefault?: boolean;
+  defaultProfile?: string;
+  listProfiles?: boolean;
+  removeProfile?: string;
+}
+
+const VALUE_OPTIONS = [
+  '--api-key', '-k', '--base-url', '-u', '--client', '--client-config',
+  '--profile', '--api-key-env', '--default-profile', '--remove-profile',
+];
+
+function profileName(value: string): string {
+  const name = value.trim().toLowerCase();
+  if (name === LEGACY_PROFILE) throw new Error('"default" is reserved for the top-level key. Omit --profile to configure it.');
+  if (!isValidProfileName(name)) throw new Error('Profile names use lowercase letters, digits, "-" or "_" (max 64).');
+  return name;
 }
 
 function parseArgs(args: string[]): ConfigureOptions {
@@ -18,18 +40,32 @@ function parseArgs(args: string[]): ConfigureOptions {
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
     if (a === '--non-interactive' || a === '-n') { opts.nonInteractive = true; continue; }
-    if (!['--api-key', '-k', '--base-url', '-u', '--client', '--client-config'].includes(a)) throw new Error('Unknown configure option. Run magicsword-mcp --help.');
+    if (a === '--default') { opts.makeDefault = true; continue; }
+    if (a === '--list-profiles') { opts.listProfiles = true; continue; }
+    if (!VALUE_OPTIONS.includes(a)) throw new Error('Unknown configure option. Run magicsword-mcp --help.');
     const value = args[++i];
     if (!value || value.startsWith('--')) throw new Error('Configure option requires a value.');
     if (a === '--api-key' || a === '-k') opts.apiKey = value;
     else if (a === '--base-url' || a === '-u') opts.baseUrl = value;
     else if (a === '--client-config') opts.clientConfig = value;
-    else {
+    else if (a === '--profile') opts.profile = profileName(value);
+    else if (a === '--remove-profile') opts.removeProfile = profileName(value);
+    else if (a === '--default-profile') opts.defaultProfile = value.trim().toLowerCase();
+    else if (a === '--api-key-env') {
+      if (!isValidEnvName(value)) throw new Error('--api-key-env needs an environment variable name such as BOXER_MAGICSWORD_KEY.');
+      opts.apiKeyEnv = value;
+    } else {
       if (!(CLIENTS as readonly string[]).includes(value)) throw new Error(`Client must be one of: ${CLIENTS.join(', ')}.`);
       opts.client = value as SetupClient;
     }
   }
   if (opts.clientConfig && opts.client !== 'claude-desktop' && opts.client !== 'cursor') throw new Error('--client-config requires --client claude-desktop or cursor.');
+  if ((opts.apiKeyEnv || opts.makeDefault) && !opts.profile) throw new Error('--api-key-env and --default require --profile.');
+  if (opts.apiKey && opts.apiKeyEnv) throw new Error('Use either --api-key or --api-key-env, not both.');
+  const actions = [opts.listProfiles, opts.removeProfile !== undefined, opts.defaultProfile !== undefined].filter(Boolean).length;
+  if (actions > 1 || (actions === 1 && (opts.profile || opts.apiKey || opts.baseUrl || opts.client))) {
+    throw new Error('--list-profiles, --remove-profile and --default-profile cannot be combined with other setup options.');
+  }
   return opts;
 }
 
@@ -47,14 +83,129 @@ async function prompt(question: string, hidden = false): Promise<string> {
   finally { rl.close(); muted.destroy(); if (hidden) stdout.write('\n'); }
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Read the saved config for profile edits. Unlike first-time setup, never overwrite a file we cannot parse. */
+function readConfigForEdit(path: string): StoredMagicSwordConfig {
+  if (!existsSync(path)) return {};
+  let parsed: unknown;
+  try { parsed = JSON.parse(readFileSync(path, 'utf8')); } catch { parsed = undefined; }
+  if (!isObject(parsed) || (parsed.profiles !== undefined && !isObject(parsed.profiles))) {
+    throw new Error(`The MagicSword config at ${path} is not valid; fix or remove it, then retry. Nothing was changed.`);
+  }
+  return parsed as StoredMagicSwordConfig;
+}
+
+function writeConfig(path: string, cfg: StoredMagicSwordConfig): void {
+  atomicPrivateWrite(path, `${JSON.stringify(cfg, null, 2)}\n`);
+}
+
+function listProfiles(path: string): void {
+  const cfg = readConfigForEdit(path);
+  const rows: string[] = [];
+  const legacyKey = process.env.MAGICSWORD_API_KEY ?? cfg.apiKey;
+  if (legacyKey) rows.push(`- ${LEGACY_PROFILE}${cfg.defaultProfile === LEGACY_PROFILE ? ' (default)' : ''} — top-level key (${process.env.MAGICSWORD_API_KEY ? 'env MAGICSWORD_API_KEY' : 'config file'})`);
+  for (const [name, profile] of Object.entries(cfg.profiles ?? {})) {
+    const p = (isObject(profile) ? profile : {}) as StoredProfile;
+    const source = p.apiKeyEnv ? `env ${p.apiKeyEnv}` : 'config file';
+    rows.push(`- ${name}${cfg.defaultProfile === name ? ' (default)' : ''} — key: ${source}${p.baseUrl ? ` — portal: ${p.baseUrl}` : ''}`);
+  }
+  if (!cfg.defaultProfile && rows.length > 1) rows.push('No default profile: tools need an org argument on every call.');
+  stdout.write(rows.length ? `MagicSword org profiles in ${path}:\n${rows.join('\n')}\n` : `No MagicSword org profiles in ${path}.\n`);
+}
+
+function removeProfile(path: string, name: string): void {
+  const cfg = readConfigForEdit(path);
+  if (!cfg.profiles || !(name in cfg.profiles)) throw new Error(`No profile named "${name}". Run magicsword-mcp configure --list-profiles.`);
+  const { [name]: _removed, ...profiles } = cfg.profiles;
+  const next: StoredMagicSwordConfig = { ...cfg, profiles };
+  if (Object.keys(profiles).length === 0) delete next.profiles;
+  const clearedDefault = next.defaultProfile === name;
+  if (clearedDefault) delete next.defaultProfile;
+  writeConfig(path, next);
+  stdout.write(`Removed profile "${name}" from ${path}.${clearedDefault ? ' It was the default; no default is set now.' : ''}\n`);
+}
+
+function setDefaultProfile(path: string, name: string): void {
+  const cfg = readConfigForEdit(path);
+  const next: StoredMagicSwordConfig = { ...cfg };
+  if (name === 'none') {
+    delete next.defaultProfile;
+    writeConfig(path, next);
+    stdout.write('Cleared the default profile. Tools need an org argument when several profiles exist.\n');
+    return;
+  }
+  const exists = name === LEGACY_PROFILE
+    ? Boolean(process.env.MAGICSWORD_API_KEY ?? cfg.apiKey)
+    : Boolean(cfg.profiles && name in cfg.profiles);
+  if (!exists) throw new Error(`No profile named "${name}". Run magicsword-mcp configure --list-profiles.`);
+  next.defaultProfile = name;
+  writeConfig(path, next);
+  stdout.write(`Tools now act on "${name}" when no org is named.\n`);
+}
+
+function register(client: SetupClient | undefined, baseUrl: string, clientConfig: string | undefined): void {
+  const definition = serverDefinition(configPath(), baseUrl);
+  const target = registerClient(client ?? 'manual', definition, clientConfig);
+  if (target) {
+    stdout.write(`Registered magicsword with ${client} in ${target}.\nRestart the client or start a new session to load its ${allTools.length} tools.\n`);
+  } else {
+    stdout.write('\nChoose --client claude-desktop, codex, claude-code, or cursor to register automatically.\nFor another local stdio MCP client, merge this entry into its configuration:\n');
+    stdout.write(`${JSON.stringify({ mcpServers: { magicsword: definition } }, null, 2)}\n`);
+  }
+}
+
+async function configureProfile(opts: ConfigureOptions & { profile: string }): Promise<void> {
+  const path = configPath();
+  const cfg = readConfigForEdit(path);
+  const prior = isObject(cfg.profiles?.[opts.profile]) ? cfg.profiles![opts.profile] : undefined;
+  const profile: StoredProfile = {};
+  if (opts.apiKeyEnv) {
+    profile.apiKeyEnv = opts.apiKeyEnv;
+  } else {
+    let apiKey = opts.apiKey;
+    if (!apiKey && !opts.nonInteractive) {
+      if (!stdin.isTTY) throw new Error('Interactive setup requires a terminal. Use --non-interactive with --api-key or --api-key-env instead.');
+      apiKey = await prompt(`MagicSword API key for "${opts.profile}" (hidden${prior?.apiKey ? '; Enter keeps saved key' : ''})`, true) || undefined;
+    }
+    if (!apiKey && prior?.apiKeyEnv) profile.apiKeyEnv = prior.apiKeyEnv;
+    else {
+      apiKey ??= prior?.apiKey;
+      if (!isValidMagicSwordApiKey(apiKey)) throw new Error('A valid MagicSword API key (starting with msk_) is required. Mint one in Magic Portal → Settings → API Keys.');
+      profile.apiKey = apiKey.trim();
+    }
+  }
+  const baseUrl = opts.baseUrl !== undefined ? normalizeBaseUrl(opts.baseUrl) : prior?.baseUrl;
+  if (baseUrl !== undefined) profile.baseUrl = baseUrl;
+
+  const next: StoredMagicSwordConfig = { ...cfg, profiles: { ...(cfg.profiles ?? {}), [opts.profile]: profile } };
+  if (opts.makeDefault) next.defaultProfile = opts.profile;
+  writeConfig(path, next);
+  stdout.write(`\nSaved MagicSword org profile "${opts.profile}" to ${path} (mode 600).\n`);
+  if (profile.apiKeyEnv && !process.env[profile.apiKeyEnv]) {
+    stdout.write(`${profile.apiKeyEnv} is not set in this shell. Set it in the environment your MCP client starts the server with.\n`);
+  }
+  if (opts.makeDefault) stdout.write(`Tools act on "${opts.profile}" when no org is named.\n`);
+  stdout.write(`A running magicsword server picks this up on its next tool call. Pass org: "${opts.profile}" to use it.\n`);
+  if (opts.client) register(opts.client, normalizeBaseUrl(cfg.baseUrl ?? DEFAULT_BASE_URL), opts.clientConfig);
+}
+
 export async function runConfigure(rawArgs: string[]): Promise<void> {
   try {
     const opts = parseArgs(rawArgs);
-    let existingApiKey: string | undefined;
+    if (opts.listProfiles) { listProfiles(configPath()); return; }
+    if (opts.removeProfile) { removeProfile(configPath(), opts.removeProfile); return; }
+    if (opts.defaultProfile !== undefined) { setDefaultProfile(configPath(), opts.defaultProfile); return; }
+    if (opts.profile) { await configureProfile(opts as ConfigureOptions & { profile: string }); return; }
+
+    let existing: StoredMagicSwordConfig = {};
     try {
-      const existing = JSON.parse(readFileSync(configPath(), 'utf8')) as Partial<StoredMagicSwordConfig>;
-      if (typeof existing?.apiKey === 'string') existingApiKey = existing.apiKey;
+      const parsed: unknown = JSON.parse(readFileSync(configPath(), 'utf8'));
+      if (isObject(parsed)) existing = parsed as StoredMagicSwordConfig;
     } catch { /* Missing credentials can be supplied below. */ }
+    const existingApiKey = typeof existing.apiKey === 'string' ? existing.apiKey : undefined;
 
     let apiKey = opts.apiKey ?? process.env.MAGICSWORD_API_KEY;
     let client = opts.client;
@@ -75,18 +226,17 @@ export async function runConfigure(rawArgs: string[]): Promise<void> {
     if (!isValidMagicSwordApiKey(apiKey)) throw new Error('A valid MagicSword API key (starting with msk_) is required. Mint one in Magic Portal → Settings → API Keys.');
     const baseUrl = normalizeBaseUrl(opts.baseUrl ?? DEFAULT_BASE_URL);
     const path = configPath();
-    const cfg: StoredMagicSwordConfig = { apiKey: apiKey.trim(), baseUrl };
-    atomicPrivateWrite(path, `${JSON.stringify(cfg, null, 2)}\n`);
+    // Keep saved org profiles; the top-level key and URL are rewritten exactly as before.
+    const cfg: StoredMagicSwordConfig = {
+      ...(isObject(existing.profiles) ? { profiles: existing.profiles } : {}),
+      ...(typeof existing.defaultProfile === 'string' ? { defaultProfile: existing.defaultProfile } : {}),
+      apiKey: apiKey.trim(),
+      baseUrl,
+    };
+    writeConfig(path, cfg);
     stdout.write(`\nSaved private MagicSword credentials to ${path} (mode 600).\n`);
     if (!opts.baseUrl) stdout.write(`Portal: ${DEFAULT_BASE_URL}\n`);
-    const definition = serverDefinition(path, baseUrl);
-    const target = registerClient(client ?? 'manual', definition, opts.clientConfig);
-    if (target) {
-      stdout.write(`Registered magicsword with ${client} in ${target}.\nRestart the client or start a new session to load its 30 tools.\n`);
-    } else {
-      stdout.write('\nChoose --client claude-desktop, codex, claude-code, or cursor to register automatically.\nFor another local stdio MCP client, merge this entry into its configuration:\n');
-      stdout.write(`${JSON.stringify({ mcpServers: { magicsword: definition } }, null, 2)}\n`);
-    }
+    register(client, baseUrl, opts.clientConfig);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : 'Setup failed.'}\n`);
     process.exitCode = 2;

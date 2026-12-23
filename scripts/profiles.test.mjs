@@ -1,0 +1,267 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+
+// One server, several org profiles: each tool call picks the key with its `org` argument.
+const server = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+const keys = {
+  legacy: 'msk_fixture_legacy_0123456789abcdef',
+  boxer: 'msk_fixture_boxer_0123456789abcdef',
+  workshop: 'msk_fixture_workshop_0123456789abcdef',
+  added: 'msk_fixture_added_0123456789abcdef',
+};
+const orgFor = Object.fromEntries(Object.entries(keys).map(([name, key], i) => [key, { id: `00000000-0000-4000-8000-00000000000${i + 1}`, name: `Org ${name}` }]));
+const policyId = '00000000-0000-4000-8000-000000000101';
+const token = 'msac_' + 'a'.repeat(43);
+
+async function portal(t) {
+  const seen = [];
+  const http = createServer(async (request, response) => {
+    let raw = '';
+    for await (const chunk of request) raw += chunk;
+    const key = request.headers.authorization?.replace(/^Bearer /, '');
+    const path = new URL(request.url, 'http://localhost').pathname.replace('/api/public/v1', '');
+    seen.push({ key, method: request.method, path, body: raw ? JSON.parse(raw) : undefined });
+    response.setHeader('content-type', 'application/json');
+    if (!orgFor[key]) { response.statusCode = 401; response.end(JSON.stringify({ error: 'Invalid API key' })); return; }
+    if (path === '/me') { response.end(JSON.stringify({ org: orgFor[key], key_id: `kid-${orgFor[key].name}`, scopes: ['policies:read'] })); return; }
+    if (path === '/policies') { response.end(JSON.stringify({ policies: [] })); return; }
+    if (path === `/policies/${policyId}/assign` && request.method === 'POST') {
+      response.end(JSON.stringify({ policy_id: policyId, assigned_endpoint_ids: [], endpoint_count: 0, committed: true })); return;
+    }
+    response.statusCode = 404;
+    response.end(JSON.stringify({ error: 'not found' }));
+  });
+  http.listen(0, '127.0.0.1');
+  await once(http, 'listening');
+  t.after(() => http.close());
+  return { url: `http://127.0.0.1:${http.address().port}`, seen };
+}
+
+function home(t, config) {
+  const root = mkdtempSync(join(tmpdir(), 'magicsword-profiles-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, '.magicsword', 'mcp.json');
+  mkdirSync(join(root, '.magicsword'), { recursive: true });
+  if (config) writeFileSync(path, JSON.stringify(config));
+  return { root, path, write: (next) => writeFileSync(path, JSON.stringify(next)) };
+}
+
+function cleanEnv(extra) {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) if (name.startsWith('MAGICSWORD_')) delete env[name];
+  return { ...env, ...extra };
+}
+
+async function connect(t, { path, root }, baseUrl, extraEnv = {}) {
+  const client = new Client({ name: 'profiles-test', version: '1.0.0' });
+  const transport = new StdioClientTransport({
+    command: process.execPath, args: [server], stderr: 'ignore',
+    env: cleanEnv({ HOME: root, USERPROFILE: root, MAGICSWORD_CONFIG: path, MAGICSWORD_BASE_URL: baseUrl, ...extraEnv }),
+  });
+  await client.connect(transport);
+  t.after(() => client.close());
+  return {
+    tools: async () => (await client.listTools()).tools,
+    call: (name, args = {}) => client.callTool({ name, arguments: args }),
+  };
+}
+
+const text = (result) => result.content[0].text;
+
+test('legacy top-level key in the config file still works without an org argument', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { apiKey: keys.legacy, baseUrl: 'https://www.magicsword.io' });
+  const mcp = await connect(t, h, api.url);
+  const result = await mcp.call('whoami');
+  assert.equal(result.isError, undefined);
+  assert.match(text(result), /^Org: Org legacy/);
+  assert.equal(api.seen.at(-1).key, keys.legacy);
+  const whoami = (await mcp.tools()).find(tool => tool.name === 'whoami');
+  assert.deepEqual(whoami.inputSchema.required ?? [], [], 'org stays optional for a single key');
+});
+
+test('named profiles route each call to its own key and label the result', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } } });
+  const mcp = await connect(t, h, api.url);
+
+  const whoami = (await mcp.tools()).find(tool => tool.name === 'whoami');
+  assert.deepEqual(whoami.inputSchema.required, ['org'], 'org is required when no default exists');
+
+  const missing = await mcp.call('whoami');
+  assert.equal(missing.isError, true);
+  assert.match(text(missing), /org/, 'the schema requires org before any API call');
+  assert.equal(api.seen.length, 0, 'no API call without an org');
+
+  for (const [org, key] of [['boxer', keys.boxer], ['workshop', keys.workshop], ['BOXER', keys.boxer]]) {
+    const result = await mcp.call('whoami', { org });
+    assert.equal(result.isError, undefined, text(result));
+    assert.equal(api.seen.at(-1).key, key);
+    assert.match(text(result), new RegExp(`^\\[org: ${org.toLowerCase()}\\] Org: Org ${org.toLowerCase()}`));
+    assert.equal(result.structuredContent.magicsword_org, org.toLowerCase());
+  }
+
+  const unknown = await mcp.call('list_policies', { org: '00000000-0000-4000-8000-000000000001' });
+  assert.equal(unknown.isError, true);
+  assert.match(text(unknown), /not an organization ID/);
+
+  const orgs = await mcp.call('list_orgs', { verify: true });
+  assert.deepEqual(orgs.structuredContent.profiles.map(row => [row.name, row.status, row.org?.name]),
+    [['boxer', 'verified', 'Org boxer'], ['workshop', 'verified', 'Org workshop']]);
+  assert.equal(orgs.structuredContent.default_profile, null);
+  assert.ok(!JSON.stringify(orgs).includes('msk_'), 'list_orgs never shows keys');
+});
+
+test('strict tools accept org and still commit with only policy_id and the token', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } } });
+  const mcp = await connect(t, h, api.url);
+  await mcp.call('apply_policy_to_endpoints', { org: 'workshop', policy_id: policyId, confirmation_token: token });
+  const request = api.seen.at(-1);
+  assert.equal(request.key, keys.workshop);
+  assert.deepEqual(request.body, { confirmation_token: token }, 'org is not forwarded to the Portal');
+});
+
+test('legacy key, named profiles, defaultProfile and apiKeyEnv work together', async (t) => {
+  const api = await portal(t);
+  const h = home(t, {
+    apiKey: keys.legacy,
+    defaultProfile: 'workshop',
+    profiles: { boxer: { apiKeyEnv: 'BOXER_FIXTURE_KEY' }, workshop: { apiKey: keys.workshop } },
+  });
+  const mcp = await connect(t, h, api.url, { BOXER_FIXTURE_KEY: keys.boxer });
+  const whoami = (await mcp.tools()).find(tool => tool.name === 'whoami');
+  assert.deepEqual(whoami.inputSchema.required ?? [], []);
+
+  assert.match(text(await mcp.call('whoami')), /^\[org: workshop\]/);
+  assert.equal(api.seen.at(-1).key, keys.workshop);
+  await mcp.call('whoami', { org: 'default' });
+  assert.equal(api.seen.at(-1).key, keys.legacy);
+  await mcp.call('whoami', { org: 'boxer' });
+  assert.equal(api.seen.at(-1).key, keys.boxer);
+
+  const orgs = await mcp.call('list_orgs');
+  assert.deepEqual(orgs.structuredContent.profiles.map(row => [row.name, row.default, row.key_source]),
+    [['default', false, 'config file'], ['boxer', false, 'env BOXER_FIXTURE_KEY'], ['workshop', true, 'config file']]);
+});
+
+test('MAGICSWORD_API_KEY still overrides the file key as the default profile', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { apiKey: keys.boxer, profiles: { workshop: { apiKey: keys.workshop } } });
+  const mcp = await connect(t, h, api.url, { MAGICSWORD_API_KEY: keys.legacy });
+  await mcp.call('whoami', { org: 'default' });
+  assert.equal(api.seen.at(-1).key, keys.legacy);
+});
+
+test('a broken profile fails alone and a profile added later works without a restart', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKeyEnv: 'UNSET_FIXTURE_KEY' } } });
+  const mcp = await connect(t, h, api.url);
+
+  const broken = await mcp.call('whoami', { org: 'workshop' });
+  assert.equal(broken.isError, true);
+  assert.match(text(broken), /UNSET_FIXTURE_KEY, which is not set/);
+  assert.equal((await mcp.call('whoami', { org: 'boxer' })).isError, undefined);
+
+  h.write({ profiles: { boxer: { apiKey: keys.boxer }, added: { apiKey: keys.added } } });
+  const added = await mcp.call('whoami', { org: 'added' });
+  assert.equal(added.isError, undefined, text(added));
+  assert.equal(api.seen.at(-1).key, keys.added);
+
+  writeFileSync(h.path, '{ broken');
+  assert.equal((await mcp.call('whoami', { org: 'added' })).isError, undefined, 'a bad edit keeps the last good config');
+});
+
+test('startup rejects a profiles entry that shadows the legacy "default" profile', () => {
+  const root = mkdtempSync(join(tmpdir(), 'magicsword-profiles-'));
+  try {
+    const path = join(root, 'mcp.json');
+    writeFileSync(path, JSON.stringify({ profiles: { default: { apiKey: keys.boxer } } }));
+    const result = spawnSync(process.execPath, [server], { env: cleanEnv({ MAGICSWORD_CONFIG: path }), encoding: 'utf8', input: '', timeout: 10_000 });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /"default" is reserved/);
+    assert.ok(!result.stderr.includes('msk_'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+function configure(t, initial) {
+  const h = home(t, initial);
+  const run = (args, extraEnv = {}) => {
+    const result = spawnSync(process.execPath, [server, 'configure', '--non-interactive', ...args], {
+      env: cleanEnv({ HOME: h.root, USERPROFILE: h.root, MAGICSWORD_CONFIG: h.path, PATH: '', ...extraEnv }), encoding: 'utf8', timeout: 10_000,
+    });
+    return { ...result, output: result.stdout + result.stderr };
+  };
+  const saved = () => JSON.parse(readFileSync(h.path, 'utf8'));
+  return { ...h, run, saved };
+}
+
+test('configure --profile adds org profiles without touching the legacy key', (t) => {
+  const f = configure(t, { apiKey: keys.legacy, baseUrl: 'https://www.magicsword.io' });
+  let result = f.run(['--profile', 'Boxer', '--api-key', keys.boxer]);
+  assert.equal(result.status, 0, result.output);
+  result = f.run(['--profile', 'workshop', '--api-key-env', 'WORKSHOP_KEY', '--default']);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(f.saved(), {
+    apiKey: keys.legacy, baseUrl: 'https://www.magicsword.io', defaultProfile: 'workshop',
+    profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKeyEnv: 'WORKSHOP_KEY' } },
+  });
+  if (process.platform !== 'win32') assert.equal(statSync(f.path).mode & 0o777, 0o600);
+
+  const listed = f.run(['--list-profiles']);
+  assert.equal(listed.status, 0, listed.output);
+  assert.match(listed.stdout, /- default — top-level key/);
+  assert.match(listed.stdout, /- workshop \(default\) — key: env WORKSHOP_KEY/);
+  for (const key of Object.values(keys)) assert.ok(!listed.output.includes(key), 'listing never prints keys');
+
+  // Re-running legacy setup keeps the profiles.
+  result = f.run(['--api-key', keys.added]);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(f.saved().apiKey, keys.added);
+  assert.deepEqual(Object.keys(f.saved().profiles), ['boxer', 'workshop']);
+  assert.equal(f.saved().defaultProfile, 'workshop');
+
+  result = f.run(['--default-profile', 'default']);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(f.saved().defaultProfile, 'default');
+
+  result = f.run(['--remove-profile', 'boxer']);
+  assert.equal(result.status, 0, result.output);
+  assert.deepEqual(Object.keys(f.saved().profiles), ['workshop']);
+  result = f.run(['--remove-profile', 'workshop']);
+  assert.equal(result.status, 0, result.output);
+  assert.equal(f.saved().profiles, undefined);
+  assert.equal(f.saved().defaultProfile, 'default');
+});
+
+test('configure --profile validates input and refuses to overwrite an unreadable config', (t) => {
+  const f = configure(t);
+  for (const [args, message] of [
+    [['--profile', 'default', '--api-key', keys.boxer], /reserved/],
+    [['--profile', 'bad name', '--api-key', keys.boxer], /lowercase letters/],
+    [['--profile', 'boxer'], /valid MagicSword API key/],
+    [['--profile', 'boxer', '--api-key', keys.boxer, '--api-key-env', 'X'], /either --api-key or --api-key-env/],
+    [['--default'], /require --profile/],
+    [['--remove-profile', 'nope'], /No profile named "nope"/],
+    [['--default-profile', 'nope'], /No profile named "nope"/],
+    [['--list-profiles', '--profile', 'boxer'], /cannot be combined/],
+  ]) {
+    const result = f.run(args);
+    assert.equal(result.status, 2, `${args.join(' ')}: ${result.output}`);
+    assert.match(result.stderr, message);
+  }
+  writeFileSync(f.path, '{ not json');
+  const result = f.run(['--profile', 'boxer', '--api-key', keys.boxer]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /not valid; fix or remove it/);
+  assert.equal(readFileSync(f.path, 'utf8'), '{ not json');
+});

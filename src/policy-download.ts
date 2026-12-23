@@ -76,8 +76,14 @@ export function validatePolicyDownload(
     sha256: createHash('sha256').update(bytes).digest('hex'), projectionSummary };
 }
 
-export function policyDownloadDirectory(input?: string): string {
-  if (input === undefined) return join(homedir(), 'Downloads');
+/**
+ * Resolve where a policy download is saved. With several orgs configured the default is a
+ * per-org folder, so files from different customers are never mixed in one directory.
+ */
+export function policyDownloadDirectory(input?: string, orgProfile?: string): string {
+  if (input === undefined) {
+    return orgProfile ? join(homedir(), 'Downloads', 'MagicSword', orgProfile) : join(homedir(), 'Downloads');
+  }
   if (!input || /[\u0000-\u001f\u007f]/.test(input)) throw new Error('Invalid output directory.');
   const expanded = input === '~' ? homedir() : /^~[\\/]/.test(input) ? join(homedir(), input.slice(2)) : input;
   if (!isAbsolute(expanded)) throw new Error('Output directory must be an absolute path or start with ~/.');
