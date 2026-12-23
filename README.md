@@ -226,6 +226,10 @@ organization name and ID.
   or `--default-profile <name>`; clear it with `--default-profile none`.
   Removing the default profile never promotes another one in its place: `org`
   stays required until you choose a new default.
+- **Changes always name the org.** With several profiles, tools that change
+  anything reject calls without `org`, even when a default is set; only
+  read-only tools use the default. A preview and its confirmation therefore
+  always target the same tenant.
 - **Results are labeled.** With several profiles, every result starts with
   `[org: <name>]` and structured results include `magicsword_org`.
 - **No restart needed.** The server re-reads the file on each tool call, so new

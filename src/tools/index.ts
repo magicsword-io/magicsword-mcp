@@ -99,6 +99,10 @@ const DESTRUCTIVE_TOOLS = new Set([
   'upgrade_endpoints',
 ]);
 
+export function isReadOnlyTool(name: string): boolean {
+  return READ_ONLY_TOOLS.has(name);
+}
+
 export function annotationsForTool(name: string): ToolAnnotations {
   const readOnly = READ_ONLY_TOOLS.has(name);
   return {

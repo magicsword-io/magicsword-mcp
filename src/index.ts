@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { loadProfiles } from './config.js';
 import { runConfigure } from './configure.js';
 import { ProfileRegistry } from './profiles.js';
-import { annotationsForTool, listOrgsTool, orgTools } from './tools/index.js';
+import { annotationsForTool, isReadOnlyTool, listOrgsTool, orgTools } from './tools/index.js';
 import { textError, type ToolResultContent } from './tools/shared.js';
 
 function readPackageVersion(): string {
@@ -87,7 +87,7 @@ function createServer(registry: ProfileRegistry): McpServer {
       instructions:
         'MagicSword MCP exposes EDR management as conversational tools. Start with `whoami` to confirm the organization, key, and scopes. ' +
         'One server can manage several orgs: `list_orgs` shows the configured org profiles, and every other tool takes an `org` profile name that picks the tenant. ' +
-        'When several orgs are configured, name the org explicitly on every call and confirm it with the human before changes; results start with [org: name]. ' +
+        'When several orgs are configured, name the org explicitly on every call and confirm it with the human before changes; tools that change anything reject calls without org, and results start with [org: name]. Pass the same org when confirming a preview. ' +
         'Use `find_alerts`, `triage_alert`, and `list_events` for triage; `list_audit_logs` for organization administrative activity; `list_endpoints` then `show_endpoint` to inspect a fleet; `list_agent_releases` before upgrades; `upsert_customer_intel_items` to load report IOCs; `create_policy` for an empty audit policy or `clone_policy` for an audit copy. ' +
         'Use `list_endpoint_groups` to discover groups and `apply_policy_to_endpoints` to preview assignment, then pass its server confirmation token only after human approval. Group assignment uses the preview snapshot, not future members; desired assignments replace existing protections and are not proof of installation. ' +
         'Use download_policy to save generated Windows policy files locally; it does not deploy them. Downloads default to the machine running this server. ' +
@@ -108,14 +108,29 @@ function createServer(registry: ProfileRegistry): McpServer {
         annotations: annotationsForTool(tool.name),
       },
       async ({ org: requested, ...args }: Record<string, unknown>) => {
-        const resolved = registry.resolve(typeof requested === 'string' ? requested : undefined);
+        const explicit = typeof requested === 'string' ? requested : undefined;
+        const resolved = registry.resolve(explicit);
         if (!resolved.ok) return textError(resolved.error);
+        const writes = !isReadOnlyTool(tool.name);
+        if (writes && resolved.multiOrg && explicit === undefined) {
+          // A preview and its confirm=true rerun must hit the same tenant, so changes never use the default.
+          return textError(
+            `Several MagicSword orgs are configured, so ${tool.name} needs an explicit org (the default "${resolved.profile}" ` +
+            'is used only by read-only tools). Pass org on this call, and the same org on any confirmation.',
+          );
+        }
         const result = await tool.handler(args as never, {
           client: resolved.client,
           profile: resolved.profile,
           multiOrg: resolved.multiOrg,
         });
-        return resolved.multiOrg ? labelResult(result, resolved.profile) : result;
+        if (!resolved.multiOrg) return result;
+        const labeled = labelResult(result, resolved.profile);
+        if (!writes || result.isError) return labeled;
+        return {
+          ...labeled,
+          content: [...labeled.content, { type: 'text' as const, text: `If this needs confirmation, call ${tool.name} again with org: "${resolved.profile}".` }],
+        };
       },
     );
   }

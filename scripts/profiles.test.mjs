@@ -150,6 +150,29 @@ test('list_orgs verify never relays Portal error text, which could echo a key', 
   assert.ok(!serialized.includes('msk_'), 'no key, even one echoed by the Portal, appears in the result');
 });
 
+test('with several orgs, changes need an explicit org so a confirmation cannot land in the default', async (t) => {
+  const api = await portal(t);
+  const h = home(t, { defaultProfile: 'boxer', profiles: { boxer: { apiKey: keys.boxer }, workshop: { apiKey: keys.workshop } } });
+  const mcp = await connect(t, h, api.url);
+
+  const preview = await mcp.call('upgrade_endpoints', { org: 'workshop', platform: 'windows' });
+  assert.equal(preview.isError, undefined, text(preview));
+  assert.match(text(preview), /^\[org: workshop\] PREVIEW/);
+  assert.match(preview.content.at(-1).text, /call upgrade_endpoints again with org: "workshop"/);
+
+  // Following "re-run with confirm=true" without org must not queue upgrades in the default org.
+  for (const args of [{ platform: 'windows', confirm: true }, { platform: 'windows' }]) {
+    const rejected = await mcp.call('upgrade_endpoints', args);
+    assert.equal(rejected.isError, true);
+    assert.match(text(rejected), /needs an explicit org/);
+  }
+  assert.equal(api.seen.length, 0, 'no write request without an explicit org');
+
+  // Read-only tools still use the default.
+  assert.equal((await mcp.call('list_policies')).isError, undefined);
+  assert.equal(api.seen.at(-1).key, keys.boxer);
+});
+
 test('legacy key, named profiles, defaultProfile and apiKeyEnv work together', async (t) => {
   const api = await portal(t);
   const h = home(t, {
@@ -367,6 +390,7 @@ test('adding a profile warns when a CLI registration reads a different config fi
 test('adding a profile leaves an existing Codex or Claude Code registration untouched', (t) => {
   for (const [client, relative, contents] of [
     ['codex', ['.codex', 'config.toml'], `[mcp_servers.magicsword]\ncommand = "node"\n\n[mcp_servers.magicsword.env]\nMAGICSWORD_API_KEY = "${keys.legacy}"\n`],
+    ['codex', ['.codex', 'config.toml'], `[mcp_servers.magicsword] # local server\ncommand = "node"\n\n[mcp_servers.magicsword.env]   # keys\nMAGICSWORD_API_KEY = "${keys.legacy}"\n`],
     ['claude-code', ['.claude', '.claude.json'], JSON.stringify({ mcpServers: { magicsword: { command: 'node', env: { MAGICSWORD_API_KEY: keys.legacy } } } })],
   ]) {
     const f = configure(t);

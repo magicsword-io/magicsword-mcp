@@ -70,8 +70,9 @@ export function cliRegistration(client: SetupClient): { configPath?: string; unk
   const contents = existingFile(clientConfigPath(client));
   if (contents === undefined) return undefined;
   if (client === 'codex') {
-    if (!/^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.[^\]]*)?\]\s*$/m.test(contents)) return undefined;
-    const section = contents.split(/^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.env)?\]\s*$/m).slice(1).map((part) => part.split(/^\s*\[/m)[0]).join('\n');
+    // Table headers may carry a trailing `# comment`.
+    if (!/^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.[^\]]*)?\]\s*(?:#.*)?$/m.test(contents)) return undefined;
+    const section = contents.split(/^\s*\[mcp_servers\.(?:magicsword|"magicsword")(?:\.env)?\]\s*(?:#.*)?$/m).slice(1).map((part) => part.split(/^\s*\[/m)[0]).join('\n');
     // Bare, "quoted" or 'literal' keys, basic or literal string values, in an env table or inline `env = { ... }`.
     // Multi-line (triple-quoted) and empty values fall through to "unknown".
     const match = /(?:^|[\s{,])(?:MAGICSWORD_CONFIG|"MAGICSWORD_CONFIG"|'MAGICSWORD_CONFIG')\s*=\s*(?:"(?!"")((?:[^"\\]|\\.)+)"|'(?!'')([^']+)')/m.exec(section);
